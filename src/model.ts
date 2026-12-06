@@ -107,7 +107,15 @@ export interface Item {
   created: number;
   status: "open" | "disposed";
   disposition: string | null;
-  delivery: "pending" | "delivered" | "unknown" | "suppressed";
+  delivery:
+    | "pending"
+    | "delivering"
+    | "delivered"
+    | "unknown"
+    | "rejected"
+    | "suppressed";
+  deliveryAddress?: string;
+  deliveryReason?: string;
   deliveries: number;
   nextDelivery: number;
   gap: string | null;

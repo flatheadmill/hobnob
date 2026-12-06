@@ -476,3 +476,104 @@ test("owner lock is exclusive across processes and release permits a new owner",
   release();
   assert.equal(attempt().status, 0);
 });
+
+test("restart only redelivers interrupted dispatch; stale completion cannot close selected work", async (t) => {
+  const { store } = fixture(t);
+  const route = register(store);
+  const item = await new Intake(store).receive(
+    route,
+    envelope(route),
+    async () => {},
+  );
+  const batch = store.beginDelivery("alpha", Date.now())!;
+  const tickets = batch.items.map((i) => ({ id: i.id, attempt: i.deliveries }));
+  store.finishDelivery(tickets, "delivered");
+  store.recover(Date.now());
+  assert.equal(store.item(item!.id).delivery, "delivered");
+  store.hold("alpha", "changed task needed", 1000);
+  store.reopen("alpha", "new work", [item!.id], 2000);
+  store.beginDelivery("alpha", 3000);
+  store.recover(4000);
+  assert.equal(store.item(item!.id).delivery, "unknown");
+  store.finishDelivery(tickets, "delivered");
+  assert.equal(store.item(item!.id).delivery, "unknown");
+});
+
+test("an empty backlog can reopen; unknown outcomes cannot be downgraded to retryable", (t) => {
+  const { store } = fixture(t);
+  const route = register(store);
+  store.hold("alpha", "boundary", 1000);
+  store.reopen("alpha", "different future work", [], 2000);
+  assert.equal(store.resident("alpha").hold, null);
+  store.prepare("alpha", "uncertain", intent(route), 3000);
+  store.beginSubmission("alpha", "uncertain", 4000);
+  store.finish("alpha", "uncertain", "unknown", null, "timeout", 5000);
+  assert.throws(
+    () =>
+      store.finish(
+        "alpha",
+        "uncertain",
+        "known-not-submitted",
+        null,
+        "rate-limited",
+        6000,
+      ),
+    /unknown_cannot_be_retried/,
+  );
+  assert.throws(
+    () => store.finish("alpha", "uncertain", "rejected", null, "absence", 6000),
+    /unknown_cannot_be_retried/,
+  );
+});
+
+test("derived file fields do not create a new item during recovery", async (t) => {
+  const { store } = fixture(t);
+  const route = register(store),
+    intake = new Intake(store);
+  const first = await intake.receive(
+    route,
+    envelope(route, `<@${route.botUser}> file`, "123.001", {
+      files: [{ id: "F1", name: "one", thumb: "before" }],
+    }),
+    async () => {},
+  );
+  const recovered = await intake.receive(
+    route,
+    envelope(route, `<@${route.botUser}> file`, "123.001", {
+      files: [{ id: "F1", name: "one", thumb: "after", shares: { count: 2 } }],
+    }),
+    async () => {},
+  );
+  assert.equal(first!.id, recovered!.id);
+});
+
+test("echo identity can confirm Slack-rendered text and records the difference", (t) => {
+  const { store } = fixture(t);
+  const route = register(store);
+  const operations = new Operations(store, {
+    async perform() {
+      throw Error("unused");
+    },
+  });
+  operations.prepare("alpha", "echo-text", intent(route, "A & B"));
+  store.beginSubmission("alpha", "echo-text", 1000);
+  operations.observe(route, {
+    user: route.botUser,
+    app_id: route.app,
+    channel: "C1",
+    ts: "124.001",
+    text: "A &amp; B",
+    metadata: {
+      event_type: "hobnob_operation",
+      event_payload: {
+        operation: digest(["alpha", "echo-text"]),
+        route: route.id,
+      },
+    },
+  });
+  assert.equal(store.operation("alpha", "echo-text")?.state, "confirmed");
+  assert.equal(
+    store.operation("alpha", "echo-text")?.receipt?.renderedTextDiffers,
+    true,
+  );
+});

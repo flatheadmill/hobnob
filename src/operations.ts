@@ -5,7 +5,8 @@
  * exact positive evidence can close that gap. Retrying the same key consults
  * this record instead of blindly resending a social act.
  *
- * The transport returns classified evidence, never a raw SDK exception. Its
+ * The transport enforces a finite request deadline and returns classified
+ * evidence, never a raw SDK exception. Its
  * retry policy must be disabled; 429 is known-not-submitted with Retry-After,
  * while internal_error/fatal_error and incomplete success bodies are unknown.
  */
@@ -105,7 +106,6 @@ export class Operations {
       op.intent.action !== "say" ||
       op.intent.route !== route.id ||
       op.intent.args.channel !== event.channel ||
-      op.intent.args.text !== event.text ||
       String(op.intent.args.thread_ts ?? "") !== string(event.thread_ts) ||
       !/^\d+\.\d+$/.test(string(event.ts))
     )
@@ -119,6 +119,7 @@ export class Operations {
         ts: string(event.ts),
         app: route.app,
         author: route.botUser,
+        renderedTextDiffers: op.intent.args.text !== event.text,
       },
       null,
       this.now(),

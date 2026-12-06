@@ -107,7 +107,13 @@ export class Store {
       this.fault?.("after-commit");
       return result;
     } catch (error) {
-      if (!committed) this.db.exec("ROLLBACK");
+      if (!committed) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          /* SQLite may already have rolled back. */
+        }
+      }
       throw error;
     }
   }
@@ -412,7 +418,8 @@ export class Store {
         .slice(0, limits.deliveryBatch);
       if (!items.length) return null;
       for (const item of items) {
-        item.delivery = "unknown";
+        item.delivery = "delivering";
+        item.deliveryAddress = person.address;
         item.deliveries++;
         item.nextDelivery = now + 60_000;
         this.itemPut(item);
@@ -420,18 +427,32 @@ export class Store {
       return { address: person.address, sender: person.sender, items };
     });
   }
-  finishDelivery(ids: string[], confirmed: boolean): void {
+  finishDelivery(
+    tickets: { id: string; attempt: number }[],
+    outcome: "delivered" | "unknown" | "rejected",
+    reason?: string,
+  ): void {
     this.transaction(() => {
-      for (const id of ids) {
-        const item = this.item(id);
-        // A hold/reopen may have suppressed this in-flight delivery meanwhile.
-        if (item.delivery !== "suppressed")
-          item.delivery = confirmed ? "delivered" : "unknown";
+      for (const ticket of tickets) {
+        const item = this.item(ticket.id);
+        // A changed-task release can replace a dispatch before its child exits.
+        // The old child must not mark that selected new delivery as completed.
+        if (
+          item.delivery !== "delivering" ||
+          item.deliveries !== ticket.attempt
+        )
+          continue;
+        item.delivery = outcome;
+        item.deliveryReason = reason;
         this.itemPut(item);
       }
     });
   }
-  hold(lineage: string, reason: string, now: number): string[] {
+  hold(
+    lineage: string,
+    reason: string,
+    now: number,
+  ): { resident: string; kind: "operation" | "delivery"; id: string }[] {
     requireThat(reason.trim() && reason.length <= 2048, "hold_reason_required");
     return this.transaction(() => {
       const people = this.residents().filter(
@@ -443,11 +464,22 @@ export class Store {
         this.put("residents", person.slug, person);
         this.fact("hold", person.slug, String(now), { lineage, reason }, now);
       }
-      return people.flatMap((person) =>
-        this.operations(person.slug)
+      return people.flatMap((person) => [
+        ...this.operations(person.slug)
           .filter((op) => op.state === "submitting")
-          .map((op) => op.key),
-      );
+          .map((op) => ({
+            resident: person.slug,
+            kind: "operation" as const,
+            id: op.key,
+          })),
+        ...this.items(person.slug)
+          .filter((item) => item.delivery === "delivering")
+          .map((item) => ({
+            resident: person.slug,
+            kind: "delivery" as const,
+            id: item.id,
+          })),
+      ]);
     });
   }
   reopen(
@@ -457,8 +489,8 @@ export class Store {
     now: number,
   ): void {
     requireThat(
-      reason.trim() && reason.length <= 2048 && selected.length,
-      "changed_task_and_selection_required",
+      reason.trim() && reason.length <= 2048,
+      "changed_task_reason_required",
     );
     this.transaction(() => {
       const people = this.residents().filter(
@@ -582,6 +614,10 @@ export class Store {
         op.state === "submitting" || op.state === "unknown",
         "operation_not_submitted",
       );
+      requireThat(
+        op.state !== "unknown" || state === "confirmed" || state === "unknown",
+        "unknown_cannot_be_retried",
+      );
       if (state === "confirmed") requireThat(receipt, "receipt_required");
       Object.assign(op, { state, receipt, reason, updated: now, retryAfter });
       this.operationPut(op);
@@ -627,8 +663,8 @@ export class Store {
           this.operationPut(op);
         }
       for (const item of this.all<Item>("items"))
-        if (item.status === "open" && item.delivery !== "suppressed") {
-          item.delivery = item.deliveries ? "unknown" : "pending";
+        if (item.status === "open" && item.delivery === "delivering") {
+          item.delivery = "unknown";
           item.nextDelivery = now;
           this.itemPut(item);
         }
@@ -636,6 +672,9 @@ export class Store {
   }
   expire(now: number): void {
     this.transaction(() => {
+      const referenced = new Set(
+        this.all<Operation>("operations").map((op) => op.intent.item),
+      );
       for (const item of this.all<Item>("items")) {
         if (item.source && now - item.created > limits.bodyDays * 86_400_000) {
           item.source = null;
@@ -643,11 +682,8 @@ export class Store {
             "source-expired; fetch returns current revision or unavailable";
           this.itemPut(item);
         }
-        const referenced = this.all<Operation>("operations").some(
-          (op) => op.intent.item === item.id,
-        );
         if (
-          !referenced &&
+          !referenced.has(item.id) &&
           item.status === "disposed" &&
           now - item.created > limits.tombstoneDays * 86_400_000
         ) {

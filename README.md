@@ -27,6 +27,13 @@ them. A missing record does not establish non-submission. A positive matching
 echo may confirm a submission before its HTTP response arrives. Interim replies
 and reactions do not close an item.
 
+Delivery has its own `delivering` marker. Restart retries interrupted dispatches
+under the same item ID; it does not replay every previously delivered open item.
+A definite pre-delivery refusal waits for correction rather than retrying forever.
+Reopening a hold can select no existing items when only future work should proceed.
+It suppresses the old backlog and never lets a stale child completion dispose a
+newly selected delivery.
+
 SQLite commits use WAL, FULL synchronization and macOS full-flush pragmas. Store
 data on a local filesystem that honors flush requests. The separate lifetime
 lock must be acquired before opening the operational store and running recovery.

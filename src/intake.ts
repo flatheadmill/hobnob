@@ -154,11 +154,15 @@ export class Intake {
       const dm = message.channel_type === "im" || channel.startsWith("D");
       automated = !!source.bot || !!source.app;
       // Hash the complete source before bounding the stored snapshot. Two edits
-      // differing only in omitted bytes must not become indistinguishable.
+      // differing only in omitted bytes must not become indistinguishable. File
+      // thumbnails, URLs and share annotations can change without a source edit;
+      // only attachment IDs and Slack's edit timestamp define that revision.
       const revision = digest([
         string(message.text),
-        message.files ?? [],
-        message.edited ?? null,
+        (Array.isArray(message.files) ? message.files : [])
+          .map((file) => string(object(file).id))
+          .sort(),
+        string(object(message.edited).ts),
         interaction
           ? [body.trigger_id, body.actions, object(body.user).id]
           : null,
