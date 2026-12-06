@@ -17,7 +17,7 @@ export function register(
   team = "T1",
   app = "A1",
 ): Route {
-  return store.register(
+  const registered = store.register(
     {
       slug: resident,
       address: resident,
@@ -35,7 +35,10 @@ export function register(
       bot: `B${app}`,
     },
   );
+  store.verifyRoute(registered.id);
+  return registered;
 }
+
 export function envelope(
   route: Route,
   text = `<@${route.botUser}> hello`,
@@ -366,7 +369,10 @@ test("remote confirmation followed by receipt commit failure recovers as unknown
     },
   });
   operations.prepare("alpha", "one", intent(route));
-  await assert.rejects(operations.submit("alpha", "one"), /disk/);
+  await assert.rejects(
+    operations.submit("alpha", "one"),
+    /operational-store-failed/,
+  );
   assert.equal(store.operation("alpha", "one")?.state, "submitting");
   store.recover(2000);
   failing = false;

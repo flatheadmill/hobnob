@@ -19,6 +19,7 @@ import {
   type Json,
   type Operation,
   type Route,
+  StorageFailure,
 } from "./model.js";
 import { Store } from "./store.js";
 
@@ -26,7 +27,12 @@ export type RemoteResult =
   | { kind: "confirmed"; receipt: Record<string, Json> }
   | { kind: "rejected"; reason: string }
   | { kind: "unknown"; reason: string; evidence?: Record<string, Json> }
-  | { kind: "rate-limited"; seconds: number };
+  | { kind: "rate-limited"; seconds: number }
+  | {
+      kind: "known-not-submitted";
+      reason: string;
+      evidence?: Record<string, Json>;
+    };
 export interface Transport {
   perform(route: Route, operation: Operation): Promise<RemoteResult>;
 }
@@ -51,7 +57,8 @@ export class Operations {
         this.store.route(op.intent.route),
         op,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageFailure) throw error;
       // A transport implementation can reject unexpectedly. Never serialize its
       // exception: SDK errors may contain authorization headers or request data.
       result = { kind: "unknown", reason: "transport-interrupted" };
@@ -80,7 +87,9 @@ export class Operations {
       resident,
       key,
       result.kind,
-      result.kind === "unknown" ? (result.evidence ?? null) : null,
+      result.kind === "unknown" || result.kind === "known-not-submitted"
+        ? (result.evidence ?? null)
+        : null,
       result.reason,
       now,
     );
@@ -103,9 +112,9 @@ export class Operations {
     if (
       !op ||
       !["submitting", "unknown"].includes(op.state) ||
-      op.intent.action !== "say" ||
+      !["say", "dm", "share"].includes(op.intent.action) ||
       op.intent.route !== route.id ||
-      op.intent.args.channel !== event.channel ||
+      (op.intent.args.channel ?? op.receipt?.channel) !== event.channel ||
       String(op.intent.args.thread_ts ?? "") !== string(event.thread_ts) ||
       !/^\d+\.\d+$/.test(string(event.ts))
     )

@@ -140,7 +140,7 @@ export class Intake {
             };
           });
       const own = this.store
-        .routes(route.resident)
+        .verifiedRoutes(route.resident)
         .some(
           (other) =>
             source.app === other.app ||

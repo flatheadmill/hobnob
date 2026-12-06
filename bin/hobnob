@@ -1,0 +1,39 @@
+#!/usr/bin/env zshctl
+
+zshctl[man_title]='Hobnob Manuals'
+# Root command discovery reads leaf help before usage installs its scoped option
+# map. Seed the associative shape so flag names cannot become arithmetic indices.
+typeset -gA _zshctl_options=()
+
+function :help {
+    heredoc -v help <<'    EOF'
+        # desc
+        inhabit Slack as a standing window
+        # opt help
+        Display help for `hobnob`.
+        # man
+        ## DESCRIPTION
+        One daemon owns resident Slack applications and immutable workspace routes.
+        Messages arrive through Muster as external documents. Commands use a private
+        local socket and need no credentials. Select the resident through
+        `MUSTER_WINDOW_SLUG`, and an engine when the destination is ambiguous.
+
+        Mutations accept `--operation`. A repeated key consults its durable outcome;
+        conflicting intent is refused. Exit 4 means unknown, not failed: inspect the
+        receipt before doing anything that might repeat a social act. Exit 3 means
+        positively known not submitted, including a rate limit with retry time.
+        ## OPTIONS
+        > options
+        ## COMMANDS
+        > commands
+    EOF
+}
+function :args { eval "$(args -UC -bx h,help -- "$@")" }
+function :execute { delegate "$@" }
+function hobnob_client {
+    typeset root=${functions_source[hobnob_client]:A:h:h}
+    [[ -f $root/dist/src/client.js ]] || abend 'fatal: run npm ci --ignore-scripts and npm run build first'
+    command env -u NODE_OPTIONS -u NODE_PATH node $root/dist/src/client.js "$@"
+}
+
+# vim: ft=zsh:

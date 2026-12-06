@@ -9,8 +9,8 @@
   "scripts": {
     "build": "tsc",
     "test": "npm run build && node --test dist/test/*.test.js",
-    "format": "prettier --write src test package.json tsconfig.json",
-    "check": "prettier --check src test package.json tsconfig.json && tsc --noEmit"
+    "format": "prettier --write src test tools package.json tsconfig.json",
+    "check": "prettier --check src test tools package.json tsconfig.json && tsc --noEmit"
   },
   "dependencies": {
     "@slack/socket-mode": "3.2.0",

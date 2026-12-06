@@ -28,6 +28,8 @@ import {
   type Operation,
   type Resident,
   type Route,
+  StorageFailure,
+  Refusal,
 } from "./model.js";
 
 export type FaultPoint = "before-commit" | "after-commit";
@@ -46,17 +48,25 @@ export class Store {
     if (file !== ":memory:")
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(file);
+    requireThat(
+      Number(this.db.prepare("PRAGMA user_version").get()!.user_version) <= 1,
+      "unsupported_store_version",
+    );
     if (file !== ":memory:") chmodSync(file, 0o600);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;
       PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000;
       CREATE TABLE IF NOT EXISTS residents (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS verified_routes (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS bindings (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, semantic TEXT UNIQUE NOT NULL, route TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS items_by_route ON items(route);
+      CREATE INDEX IF NOT EXISTS item_bodies ON items((json_extract(data,'$.source') IS NOT NULL));
       CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, resident TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS follows (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS facts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS observation_attempts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS counters (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS cursors (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS shared_rooms (id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -114,7 +124,9 @@ export class Store {
           /* SQLite may already have rolled back. */
         }
       }
-      throw error;
+      throw error instanceof Refusal || error instanceof StorageFailure
+        ? error
+        : new StorageFailure(error);
     }
   }
   private fact(
@@ -141,6 +153,17 @@ export class Store {
   facts(): Fact[] {
     return this.all("facts");
   }
+  unobserved(): Fact[] {
+    return this.all(
+      "facts",
+      "WHERE NOT EXISTS (SELECT 1 FROM observation_attempts WHERE observation_attempts.id=facts.id) ORDER BY rowid LIMIT 50",
+    );
+  }
+  observed(ids: string[]): void {
+    this.transaction(() => {
+      for (const id of ids) this.put("observation_attempts", id, true);
+    });
+  }
   residents(): Resident[] {
     return this.all("residents");
   }
@@ -162,6 +185,15 @@ export class Store {
   bindings(resident?: string): Binding[] {
     return this.all<Binding>("bindings").filter(
       (binding) => !resident || binding.resident === resident,
+    );
+  }
+  verifyRoute(id: string): void {
+    this.route(id);
+    this.transaction(() => this.put("verified_routes", id, true));
+  }
+  verifiedRoutes(resident: string): Route[] {
+    return this.routes(resident).filter((route) =>
+      this.read<boolean>("verified_routes", route.id),
     );
   }
   register(
@@ -272,7 +304,12 @@ export class Store {
   }
   items(resident?: string): Item[] {
     const routes = new Set(this.routes(resident).map((route) => route.id));
-    return this.all<Item>("items").filter((item) => routes.has(item.route));
+    if (!routes.size) return [];
+    return this.all<Item>(
+      "items",
+      `WHERE route IN (${[...routes].map(() => "?").join(",")})`,
+      [...routes],
+    );
   }
   following(
     route: string,
@@ -285,7 +322,19 @@ export class Store {
         "follows",
         digest([route, channel, thread]),
       );
-      return !!value && (value.until === null || value.until >= now);
+      return (
+        !!value &&
+        (value.until === null ||
+          value.until >= now ||
+          (!!thread &&
+            this.items(this.route(route).resident).some(
+              (i) =>
+                i.route === route &&
+                i.channel === channel &&
+                i.root === thread &&
+                i.status === "open",
+            )))
+      );
     });
   }
   follows(): Follow[] {
@@ -538,6 +587,30 @@ export class Store {
   operations(resident: string): Operation[] {
     return this.all("operations", "WHERE resident=?", [resident]);
   }
+  checkpoint(
+    resident: string,
+    key: string,
+    evidence: Record<string, Json>,
+    now: number,
+  ): void {
+    this.transaction(() => {
+      const op = this.operation(resident, key);
+      requireThat(op && op.state === "submitting", "operation_not_submitted");
+      op.receipt = evidence;
+      op.updated = now;
+      this.operationPut(op);
+    });
+  }
+  serviceEvent(
+    generation: string,
+    state: "start" | "stop" | "failure",
+    source: string,
+    now: number,
+  ): void {
+    this.transaction(() =>
+      this.fact(`service-${state}`, generation, generation, { source }, now),
+    );
+  }
   prepare(
     resident: string,
     key: string,
@@ -619,6 +692,7 @@ export class Store {
         "unknown_cannot_be_retried",
       );
       if (state === "confirmed") requireThat(receipt, "receipt_required");
+      if (receipt === null && state !== "confirmed") receipt = op.receipt;
       Object.assign(op, { state, receipt, reason, updated: now, retryAfter });
       this.operationPut(op);
       if (state === "confirmed") {
@@ -626,15 +700,15 @@ export class Store {
           "publication",
           this.opId(resident, key),
           op.fingerprint,
-          { route: op.intent.route, receipt },
+          { route: op.intent.route, action: op.intent.action, receipt },
           now,
         );
-        const channel = op.intent.args.channel;
+        const channel = op.intent.args.channel ?? receipt?.channel;
         const root = receipt?.ts;
         if (
           typeof channel === "string" &&
           typeof root === "string" &&
-          op.intent.action === "say"
+          ["say", "dm", "share"].includes(op.intent.action)
         ) {
           this.followPut(
             op.intent.route,
@@ -657,7 +731,13 @@ export class Store {
     this.transaction(() => {
       for (const op of this.all<Operation>("operations"))
         if (op.state === "submitting") {
-          op.state = "unknown";
+          // Upload completion cannot be called before its durable checkpoint.
+          // Earlier allocation/streaming may orphan private Slack allocations,
+          // but cannot have shared a file. Preserve their IDs on a safe retry.
+          op.state =
+            op.intent.action === "upload" && op.receipt?.phase !== "completing"
+              ? "known-not-submitted"
+              : "unknown";
           op.reason = "owner-interrupted";
           op.updated = now;
           this.operationPut(op);
@@ -673,9 +753,28 @@ export class Store {
   expire(now: number): void {
     this.transaction(() => {
       const referenced = new Set(
-        this.all<Operation>("operations").map((op) => op.intent.item),
+        this.db
+          .prepare(
+            "SELECT json_extract(data,'$.intent.item') AS item FROM operations",
+          )
+          .all()
+          .map((row) => row.item),
       );
-      for (const item of this.all<Item>("items")) {
+      // Bounded batches keep periodic retention from monopolizing the same
+      // event loop that must acknowledge another application's envelopes.
+      const candidates = this.all<Item>(
+        "items",
+        `WHERE
+        (json_extract(data,'$.source') IS NOT NULL AND json_extract(data,'$.created') < ?) OR
+        (json_extract(data,'$.status') = 'disposed' AND json_extract(data,'$.created') < ? AND
+          NOT EXISTS (SELECT 1 FROM operations WHERE json_extract(operations.data,'$.intent.item') = items.id))
+        LIMIT 100`,
+        [
+          now - limits.bodyDays * 86_400_000,
+          now - limits.tombstoneDays * 86_400_000,
+        ],
+      );
+      for (const item of candidates) {
         if (item.source && now - item.created > limits.bodyDays * 86_400_000) {
           item.source = null;
           item.gap =

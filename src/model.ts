@@ -39,6 +39,11 @@ export class Refusal extends Error {
     super(code);
   }
 }
+export class StorageFailure extends Error {
+  constructor(cause: unknown) {
+    super("operational-store-failed", { cause });
+  }
+}
 export function requireThat(
   condition: unknown,
   code: string,
