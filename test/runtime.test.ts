@@ -287,7 +287,8 @@ test("one daemon routes three apps, publishes prepared IDs first and keeps opera
   const runtime = await start(
     {
       directory,
-      reviewedSource: "synthetic-source",
+      attention: "fixture",
+      ledgerUrl: "",
       factories,
       send: async () => ({ state: "delivered" }),
     },
@@ -405,6 +406,8 @@ test("one daemon routes three apps, publishes prepared IDs first and keeps opera
   assert.equal(states.find((e) => e.engine === "A1")?.admitted, true);
   assert.ok(Number(states.find((e) => e.engine === "A1")?.verifiedAt) > 0);
   assert.ok(Number(status.startedAt) > 0);
+  assert.deepEqual(status.launch, { attention: "fixture", ledger: null });
+  assert.equal(object(status.ledger).configured, false);
   assert.equal(
     object(states.find((e) => e.engine === "A1")?.identity).app,
     "A1",
@@ -446,7 +449,6 @@ test("planned shutdown drains a submitted result; a bounded drain leaves its unr
     const runtime = await start(
       {
         directory,
-        reviewedSource: "synthetic",
         drainMs: drain ? 1000 : 10,
         terminate: () => {
           terminated = true;

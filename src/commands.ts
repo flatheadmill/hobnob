@@ -283,17 +283,23 @@ export class Commands {
       return this.store.dispose(item.id, "passed", Date.now());
     }
     if (req.command === "follow" || req.command === "unfollow") {
-      this.store.follow(
-        route.id,
-        slackId(string(a.channel)),
-        a.thread ? timestamp(string(a.thread)) : "",
-        req.command === "follow",
+      requireThat(
+        Object.keys(a).every((key) => ["channel", "thread"].includes(key)),
+        "unsupported_command_or_argument",
       );
+      const channel = slackId(string(a.channel));
+      // Only omission selects a channel. Malformed thread input must never
+      // silently widen a subscription to all messages in that channel.
+      const thread = Object.hasOwn(a, "thread")
+        ? timestamp(string(a.thread))
+        : "";
+      this.store.follow(route.id, channel, thread, req.command === "follow");
       return {
         route: route.id,
         followed: req.command === "follow",
-        channel: a.channel,
-        thread: a.thread ?? null,
+        scope: thread ? "thread" : "channel",
+        channel,
+        thread: thread || null,
       };
     }
     let action = req.command as Act;

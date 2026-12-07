@@ -1,10 +1,10 @@
-/** The reviewed DLS operation writes its complete predeclared static secret
+/** The stable DLS operation writes its complete predeclared static secret
  * map as a counted Hobnob-specific frame with shell builtins. No DLS custody
  * or snapshot API is involved. The inherited pipe closes before any child can
  * inherit it. Ordinary sockets carry addresses and operation IDs, never tokens.
  * Keys are resident/engine/app and resident/engine/bot. All pairs are validated
  * before any client starts; truncation, duplicates and unrelated keys refuse
- * the whole frame. DLS's reviewed configuration is the sole secret inventory. */
+ * the whole frame. DLS sources ~/.hobnob/config.zsh as the secret inventory. */
 import { closeSync, readSync } from "node:fs";
 import { name, object, requireThat, string } from "./model.js";
 export interface Credential {

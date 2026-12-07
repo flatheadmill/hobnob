@@ -6,6 +6,6 @@ function :execute:follow {
     [[ -z ${o_slug:-} ]] || request+=( --slug "$o_slug" )
     [[ -z ${o_engine:-} ]] || request+=( --engine "$o_engine" )
     [[ -z ${o_channel:-} ]] || request+=( --channel "$o_channel" )
-    [[ -z ${o_thread:-} ]] || request+=( --thread "$o_thread" )
+    (( ! ${+o_thread} )) || request+=( --thread "$o_thread" )
     hobnob_client follow "${request[@]}"
 }

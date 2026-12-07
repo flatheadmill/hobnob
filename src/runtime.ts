@@ -1,6 +1,6 @@
 /**
  * Lifetime order: own -> open -> recover -> verify credentials -> connect ->
- * bind private sockets. No launchd dependency: the reviewed foreground caller
+ * bind private sockets. No service-manager dependency: the foreground launcher
  * waits for this process and owns reporting unexpected exit. Planned stop does
  * not restart any resident. All filesystem state stays in one local directory.
  */
@@ -23,7 +23,7 @@ import { Files } from "./files.js";
 import { Ledger } from "./ledger.js";
 export interface RuntimeOptions {
   directory: string;
-  reviewedSource: string;
+  attention?: string;
   factories?: ConnectionFactories;
   send?: SendDocument;
   ledgerUrl?: string;
@@ -133,7 +133,10 @@ export async function start(
   const status = () => ({
     generation,
     startedAt,
-    reviewedSource: options.reviewedSource,
+    launch: {
+      attention: options.attention ?? null,
+      ledger: options.ledgerUrl || null,
+    },
     pid: process.pid,
     socket: join(options.directory, "participant.socket"),
     failed,
@@ -188,12 +191,7 @@ export async function start(
       clearTimeout(deadline);
       await Promise.all([participant?.close(), operator?.close()]);
       try {
-        store.serviceEvent(
-          generation,
-          failed ? "failure" : "stop",
-          options.reviewedSource,
-          Date.now(),
-        );
+        store.serviceEvent(generation, failed ? "failure" : "stop", Date.now());
         ledger?.tick();
       } catch {
         failed = true;
@@ -283,7 +281,7 @@ export async function start(
       },
       fatal,
     );
-    store.serviceEvent(generation, "start", options.reviewedSource, Date.now());
+    store.serviceEvent(generation, "start", Date.now());
     started = true;
     // Recovery and delivery run independently per engine/resident. Their network
     // calls never occupy a SQLite transaction or a sibling resident's send slot.

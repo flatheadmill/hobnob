@@ -95,9 +95,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const command = argv.shift()!;
   const args = argumentsOf(argv);
   const directory = String(
-    args.state ??
-      process.env.HOBNOB_STATE ??
-      join(homedir(), ".local/state/hobnob"),
+    args.state ?? join(homedir(), ".local/state/hobnob"),
   );
   delete args.state;
   const environmentResident = process.env.MUSTER_WINDOW_SLUG;

@@ -1,0 +1,25 @@
+#!/bin/zsh -f
+# Hobnob owns this process lifecycle. DLS owns only the stable fd-3 handoff.
+# Non-secret settings are the DLS generation's already-sourced configuration;
+# this launcher deliberately does not re-read it.
+emulate -L zsh -o no_bgnice
+(( $# == 3 )) || exit 64
+typeset state=$1 attention=$2 ledger=$3
+[[ $state = /* && $attention =~ '^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$' ]] || exit 78
+[[ -z $ledger || $ledger = (ws|wss)://* ]] || exit 78
+typeset root=${0:A:h:h}
+integer result
+if [[ -f $root/dist/src/serve.js ]]; then
+    command node "$root/dist/src/serve.js" 3 "$state" "$ledger" "$attention"
+    result=$?
+else
+    print -ru2 -- 'hobnob: run npm ci --ignore-scripts and npm run build first'
+    result=69
+fi
+# The supervisor never reads the credential pipe. Do not pass it to attention.
+exec 3<&-
+if (( result )); then
+    command muster tap --slug "$attention" \
+        'Hobnob launch or process failed; inspect its local status before restarting.' >/dev/null 2>&1
+fi
+exit $result

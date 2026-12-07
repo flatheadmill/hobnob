@@ -88,6 +88,8 @@ export interface Binding {
   enabled: boolean;
 }
 export interface Source {
+  // Optional for snapshots written before visibility was retained.
+  channelVisibility?: "public" | "private" | "unknown";
   author: string;
   bot: string | null;
   app: string | null;
@@ -106,7 +108,7 @@ export interface Item {
   ts: string;
   root: string;
   revision: string;
-  kind: "mention" | "dm" | "followup" | "interaction";
+  kind: "mention" | "dm" | "followup" | "channel" | "interaction";
   eventId: string | null;
   source: Source | null;
   created: number;

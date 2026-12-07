@@ -20,6 +20,7 @@ import {
   name,
   requireThat,
   slackId,
+  timestamp,
   type Binding,
   type Fact,
   type Intent,
@@ -36,8 +37,11 @@ export type FaultPoint = "before-commit" | "after-commit";
 export interface Follow {
   route: string;
   channel: string;
-  root: string;
+  root: string; // Empty means the entire channel; otherwise an exact thread.
   until: number | null;
+  // New explicit channel follows are prospective. Legacy rows without since
+  // retain their original coverage; thread follows do not use this boundary.
+  since?: number;
 }
 export class Store {
   private db: DatabaseSync;
@@ -317,13 +321,26 @@ export class Store {
     root: string,
     now: number,
   ): boolean {
-    return [root, ""].some((thread) => {
+    return this.followScope(route, channel, root, now) !== null;
+  }
+  followScope(
+    route: string,
+    channel: string,
+    root: string,
+    now: number,
+    sourceTs?: string,
+  ): "thread" | "channel" | null {
+    for (const thread of [root, ""]) {
       const value = this.read<Follow>(
         "follows",
         digest([route, channel, thread]),
       );
-      return (
+      if (
         !!value &&
+        (thread ||
+          value.since === undefined ||
+          (sourceTs === undefined ? now : Number(sourceTs) * 1000) >=
+            value.since) &&
         (value.until === null ||
           value.until >= now ||
           (!!thread &&
@@ -334,8 +351,10 @@ export class Store {
                 i.root === thread &&
                 i.status === "open",
             )))
-      );
-    });
+      )
+        return thread ? "thread" : "channel";
+    }
+    return null;
   }
   follows(): Follow[] {
     return this.all("follows");
@@ -346,6 +365,8 @@ export class Store {
     root: string,
     until: number | null,
   ): void {
+    // Automatic follows are thread-only; never erase a channel's start boundary.
+    timestamp(root);
     const id = digest([route, channel, root]);
     const old = this.read<Follow>("follows", id);
     this.put("follows", id, {
@@ -355,14 +376,29 @@ export class Store {
       until: old?.until === null ? null : until,
     });
   }
-  follow(route: string, channel: string, root: string, enabled: boolean): void {
+  follow(
+    route: string,
+    channel: string,
+    root: string,
+    enabled: boolean,
+    now = Date.now(),
+  ): void {
     this.route(route);
+    slackId(channel);
+    if (root) timestamp(root);
     this.transaction(() => {
-      if (enabled) this.followPut(route, channel, root, null);
-      else
-        this.db
-          .prepare("DELETE FROM follows WHERE id=?")
-          .run(digest([route, channel, root]));
+      const id = digest([route, channel, root]);
+      if (enabled) {
+        const previous = this.read<Follow>("follows", id);
+        this.put("follows", id, {
+          ...previous,
+          route,
+          channel,
+          root,
+          until: null,
+          ...(!root && !previous ? { since: now } : {}),
+        });
+      } else this.db.prepare("DELETE FROM follows WHERE id=?").run(id);
     });
   }
   /** Even a duplicate/quiet decision commits before ack: mutable follow, budget
@@ -604,11 +640,10 @@ export class Store {
   serviceEvent(
     generation: string,
     state: "start" | "stop" | "failure",
-    source: string,
     now: number,
   ): void {
     this.transaction(() =>
-      this.fact(`service-${state}`, generation, generation, { source }, now),
+      this.fact(`service-${state}`, generation, generation, {}, now),
     );
   }
   prepare(

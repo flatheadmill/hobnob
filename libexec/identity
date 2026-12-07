@@ -1,0 +1,10 @@
+#!/bin/zsh -f
+# One-shot checkout-owned utility; no config re-source or process supervisor.
+emulate -L zsh
+(( $# == 2 )) || exit 64
+typeset root=${0:A:h:h}
+[[ -f $root/dist/src/identity-main.js ]] || {
+    print -ru2 -- 'hobnob: run npm ci --ignore-scripts and npm run build first'
+    exit 69
+}
+exec node "$root/dist/src/identity-main.js" 3 "$@"

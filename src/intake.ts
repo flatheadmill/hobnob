@@ -25,10 +25,17 @@ import {
 
 function sourceOf(event: Record<string, unknown>, recovered: boolean): Source {
   const files = Array.isArray(event.files) ? event.files : [];
+  const profile = object(event.bot_profile);
   return {
+    channelVisibility:
+      event.channel_type === "channel"
+        ? "public"
+        : event.channel_type === "group"
+          ? "private"
+          : "unknown",
     author: string(event.user),
-    bot: string(event.bot_id) || null,
-    app: string(event.app_id) || null,
+    bot: string(event.bot_id) || string(profile.id) || null,
+    app: string(event.app_id) || string(profile.app_id) || null,
     ...boundedText(string(event.text)),
     files: files.slice(0, limits.files).map((value) => {
       const file = object(value);
@@ -152,7 +159,23 @@ export class Intake {
         string(message.text).includes(`<@${route.botUser}>`) ||
         event.type === "app_mention";
       const dm = message.channel_type === "im" || channel.startsWith("D");
-      automated = !!source.bot || !!source.app;
+      automated =
+        !!source.bot ||
+        !!source.app ||
+        !!message.bot_profile ||
+        message.subtype === "bot_message" ||
+        source.author === "USLACKBOT" ||
+        !source.author;
+      // Ambient subscriptions admit ordinary authored messages, not channel
+      // lifecycle notices. Unknown authors/subtypes fail quiet. Explicit address
+      // paths keep their existing behavior (and automated traffic budget).
+      const human =
+        !automated &&
+        (message.subtype === undefined ||
+          (typeof message.subtype === "string" &&
+            ["", "thread_broadcast", "file_share", "me_message"].includes(
+              message.subtype,
+            )));
       // Hash the complete source before bounding the stored snapshot. Two edits
       // differing only in omitted bytes must not become indistinguishable. File
       // thumbnails, URLs and share annotations can change without a source edit;
@@ -193,13 +216,17 @@ export class Intake {
         nextDelivery: now,
         gap: null,
       };
-      eligible = () =>
-        !own &&
-        this.store.attends(route.id, channel) &&
-        (interaction ||
-          mention ||
-          dm ||
-          (!automated && this.store.following(route.id, channel, root, now)));
+      eligible = () => {
+        if (own || !this.store.attends(route.id, channel)) return false;
+        if (interaction || mention || dm) return true;
+        // Read subscription policy and assign the attention reason inside the
+        // acceptance transaction. Duplicate items keep their original reason.
+        const scope = human
+          ? this.store.followScope(route.id, channel, root, now, ts)
+          : null;
+        if (scope === "channel") item!.kind = "channel";
+        return scope !== null;
+      };
     }
     const accepted = this.store.accept(item, eligible, automated, now);
     await ack();
@@ -222,8 +249,12 @@ export class Intake {
       channel: container.channel_id,
       ts: container.message_ts,
       user: object(body.user).id,
+      // The actor clicked a message that may have been posted by our own bot.
+      // Its author/profile/subtype do not describe the interaction's actor.
       bot_id: null,
       app_id: null,
+      bot_profile: null,
+      subtype: undefined,
     };
   }
 }
@@ -237,6 +268,7 @@ export function documentFor(route: Route, item: Item): string {
     `Resident: ${route.resident} · Route: ${route.id}`,
     `Workspace: ${route.team} · App: ${route.app} · Installation: ${route.installationTeam ?? route.enterprise}`,
     `Channel: ${item.channel} · Message: ${item.ts} · Thread: ${item.root}`,
+    `Channel visibility: ${source?.channelVisibility ?? "unknown"}`,
     `Item: ${item.id} · Revision: ${item.revision} · Kind: ${item.kind}`,
     `Slack event: ${item.eventId ?? "unavailable (history has no event ID)"}`,
     `Author: ${JSON.stringify(source?.author ?? null)} · Name/standing/shared-room: unknown`,

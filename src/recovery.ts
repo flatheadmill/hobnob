@@ -70,13 +70,20 @@ export class Recovery {
                     .some(
                       (i) =>
                         i.route === route.id &&
+                        i.channel === id &&
                         i.root === f.root &&
                         i.status === "open",
                     )),
             )
-            .map((f) => f.root),
-        ].slice(0, 33);
-        for (const root of threads) {
+            .map((f) => f.root)
+            .sort((a, b) => Number(b) - Number(a)),
+        ];
+        if (threads.length > 33) {
+          more = true;
+          if (!report.gap.includes("followed-thread budget exceeded"))
+            report.gap += "; followed-thread budget exceeded";
+        }
+        for (const root of threads.slice(0, 33)) {
           let cursor = "";
           const oldest =
             this.store.cursor(route.id, id, root) ??
@@ -113,7 +120,18 @@ export class Recovery {
                     ...message,
                     type: "message",
                     channel: id,
-                    channel_type: channel.is_im ? "im" : "channel",
+                    // Conversation IDs and a missing is_private flag are not
+                    // visibility evidence. DMs are neither public nor private
+                    // channels for this source-context label.
+                    channel_type: channel.is_im
+                      ? "im"
+                      : channel.is_mpim
+                        ? "mpim"
+                        : channel.is_private === true
+                          ? "group"
+                          : channel.is_private === false
+                            ? "channel"
+                            : "",
                   },
                 },
                 async () => {},

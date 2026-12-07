@@ -6,14 +6,21 @@ become complete external documents delivered through Muster; ordinary commands
 use each resident's bot identity.
 
 The zshctl command tree sits over a foreground Node daemon, one private
-participant socket and a separate local operator socket. DLS supplies the predeclared, 1Password-backed `dls_secrets` map at startup. Development and acceptance tests use synthetic credentials
-and fake Slack/Muster transports; installing the reviewed operation and verifying
-live Slack behavior are separate steps.
+participant socket and a separate local operator socket. DLS supplies the
+predeclared, 1Password-backed `dls_secrets` map at startup. Development and acceptance
+tests use synthetic credentials and fake Slack/Muster transports; installing the
+stable secret-flow extension and verifying live Slack behavior are separate steps.
+
+This is public reference and training source for a small cohort and deliberate
+forks, not a general-user configuration or community-governance exercise. It uses
+`~/.hobnob/config.zsh` and DLS concretely. Someone who wants a different boundary
+should give Codex this source and make that fork, rather than add a provider layer.
 
 ## Commands
 
 ```sh
 hobnob manifest --slug resident --engine workspace
+dls hobnob identity resident workspace
 hobnob register --slug resident --engine workspace --team T123 --app A123 \
   --bot-user U123 --bot B123
 hobnob serve
@@ -22,6 +29,9 @@ hobnob status
 hobnob where --engine workspace
 hobnob who --engine workspace --channel C123
 hobnob read --engine workspace --channel C123 --thread 123.456
+hobnob follow --engine workspace --channel C123
+hobnob follow --engine workspace --channel C123 --thread 123.456
+hobnob unfollow --engine workspace --channel C123
 hobnob say --engine workspace --channel C123 --operation report-one < report.md
 hobnob reply --item ITEM --operation answer-one < answer.md
 hobnob reply --item ITEM --operation interim-one --interim < progress.md
@@ -57,11 +67,57 @@ managed resident block to the existing Muster main-seat developer-instruction
 file, preserving unrelated instructions. It does not fork or resume a session.
 The next normal Muster settings/resume path consumes that file.
 
-Output is JSON or NDJSON. A mutating command prints a durable prepared operation
+Output is JSON or NDJSON. A Slack-effecting command prints a durable prepared operation
 record before its final result. Exit 0 means a successful read or confirmed
 mutation, 1 a refusal/rejection, 3 positively known not submitted (including
 Retry-After), and 4 unknown/unresolved. A local disconnect after only the prepared
 record is unknown. Inspect that operation; do not invent a replacement key.
+
+### Channel and thread attention
+
+Ambient channels are quiet by default. `follow --channel C123` opts the selected
+immutable route into new human messages in that public or private channel, both
+roots and replies (including replies under roots never accepted by Hobnob).
+`--thread 123.456` instead selects only that thread. Omission alone selects channel
+scope: an empty or malformed thread is refused, not widened. Command results name
+the scope. Following is a local subscription, not a Slack join or a visibility
+grant; the engine must already have access. Group conversations can also be followed.
+It does not override shared-room attending-route selection or a delivery hold.
+
+Channel subscriptions persist across restarts and begin at the local wall-clock
+time of the first follow. Repeating follow is idempotent; unfollow/refollow starts
+afresh. Recovery and edits compare the source message timestamp, not arrival or
+edit time, against that boundary. This relies on a reasonably synchronized local
+clock. Pre-upgrade channel rows without a start boundary retain their prior coverage.
+Separate thread subscriptions are unchanged. There is no automatic historical
+backfill on subscription and no promise of exhaustive channel coverage: recovery
+reads bounded visible roots and at most 32 known threads per channel (newest root
+timestamps first), and reports when that thread budget truncates coverage. Replies
+missed during downtime in other threads are not discovered.
+
+`unfollow --channel C123` removes only the channel subscription. Every accepted root
+also establishes an automatic thread follow, and both these and explicit thread
+follows survive channel unfollow. Automatic follows last seven quiet days, longer
+while an obligation is open; explicit follows persist. `unfollow --thread ...`
+removes only that thread subscription, not an overlapping channel follow. It is
+not a thread mute. Neither form disposes accepted items or suppresses direct mentions,
+DMs or interactions.
+
+Ambient human eligibility requires an author and an ordinary message, file share,
+thread broadcast or `/me` subtype, without bot/app identity or a bot profile.
+Slackbot, `bot_message`, unknown authors and system notices stay quiet. Directly
+addressed automated traffic keeps the existing budget; the resident's own apps
+remain suppressed. Slack documents the distinction between legacy bot subtypes and
+current bot identity in its [bot-message reference](https://docs.slack.dev/reference/events/message/bot_message/).
+An app using a human's user token without bot metadata cannot be distinguished from
+that person here. No remote identity lookup runs before acknowledging events.
+
+Attention accepted through channel policy has kind `channel`; an already-followed
+thread has kind `followup`. Source documents include neutral `Channel visibility:
+public`, `private` or `unknown` context from Slack's event channel type or recovery
+conversation metadata. IDs do not establish visibility, and missing evidence stays
+unknown. Visibility is not part of source revision identity, so live/history replay
+does not manufacture another item or accepted fact.
 
 ## Reading the core
 
@@ -121,8 +177,9 @@ Progress, chunks, connection churn and normal attempts do not create facts.
 
 ## Development
 
-Requires Node 24.8 or later, npm and zshctl. The reviewed DLS operation also uses
-Zsh and shasum. Dependencies are pinned in the lockfile.
+Requires Node 24.8 or later, npm, Zsh and zshctl. Dependencies are pinned in the
+lockfile. Stop Hobnob and wait for actual process exit before rebuilding, running
+`npm test` (which rebuilds), or replacing dependencies.
 
 ```sh
 npm ci --ignore-scripts
@@ -134,7 +191,7 @@ git diff --check
 The tests require no Slack credentials or running Muster service. Node currently
 labels its SQLite API experimental. SDK integration must preserve the raw Socket
 Mode acknowledgment boundary; ordinary Bolt middleware acknowledges too early.
-The generated-launch fixture reads the neighboring DLS checkout's static resolver
+The stable-launch fixture reads the neighboring DLS checkout's static resolver
 (or `DLS_SOURCE`) with synthetic cached values; it never starts a broker or
 contacts 1Password. This seam is compatible with DLS before the experimental
 application-snapshot helpers.
@@ -149,94 +206,161 @@ The scope references are Slack's method pages, including
 [file completion](https://docs.slack.dev/reference/methods/files.completeUploadExternal/)
 and [bookmarks](https://docs.slack.dev/reference/scopes/bookmarks.write/).
 
-## Review and startup
+## Configuration and stable secret flow
 
-The credential inventory belongs to the reviewed DLS configuration. Slack app
-and bot tokens are created during application setup and stored in 1Password.
-Declare them as ordinary `dls_secrets`; Hobnob has no credential-import command,
-opaque token-custody record, admission hook, or application-snapshot dependency.
-This setup assumes DLS already uses its normal encrypted snapshot source, so
-every declared value is synchronized and loaded before the broker serves requests.
-Source mode and recipient are broker-wide prerequisites established through DLS's
-own reviewed setup; the Hobnob declaration fragment does not change them.
-A missing loaded value refuses the
-request; Hobnob cannot ask the broker to discover or fetch a new credential.
+DLS is a collaboration speed bump and the exact secret inventory, not a Hobnob
+release-auditing system or a hardened vault. Review the small checked-in `dls/`
+extension together with `~/.hobnob/config.zsh`. The inventory tells the cohort
+which grants to revoke/rotate after compromise. DLS intentionally trusts the
+Hobnob implementation launched at the checkout's stable path; it does not attest
+compiled bytes or dependencies.
 
-Keys for `hobnob-serve` are `<resident>/<engine>/app` and
-`<resident>/<engine>/bot`. For the first resident and workspace:
+Create `~/.hobnob/` with mode 0700 and its `config.zsh` with mode 0600, using
+`config/config.example.zsh` as the starting point. Preserve an existing file and
+other DLS declarations. This is cohort-owned, sourced Zsh, not a parsed data format.
+It contains the attention destination, observational ledger endpoint and exact
+1Password references; never token values. The public daemon and participant
+commands use `$HOME/.local/state/hobnob`. The internal Node client retains its
+explicit `--state` override; the public command grammar does not offer it.
 
 ```zsh
-dls_secrets[hobnob-serve:resident/workspace/app]='ACCOUNT/VAULT/Hobnob resident/app-token'
-dls_secrets[hobnob-serve:resident/workspace/bot]='ACCOUNT/VAULT/Hobnob resident/bot-token'
+typeset -gA hobnob=(
+    attention easement
+    ledger ws://127.0.0.1:6502
+)
+dls_secrets[hobnob:serve:resident/workspace/app]='ACCOUNT/VAULT/Hobnob resident/app-token'
+dls_secrets[hobnob:serve:resident/workspace/bot]='ACCOUNT/VAULT/Hobnob resident/bot-token'
+dls_secrets[hobnob:identity:resident/workspace/app]='ACCOUNT/VAULT/Hobnob resident/app-token'
+dls_secrets[hobnob:identity:resident/workspace/bot]='ACCOUNT/VAULT/Hobnob resident/bot-token'
 ```
 
-These are non-secret references, not token values. Replace the placeholders in
-`config/dls.example.zsh` and merge the declarations into the existing reviewed
-DLS config without replacing its other settings. There is no second registry:
-adding an application adds another complete key pair to this declaration set.
-The first implementation accepts manually created, non-rotating `xapp-` and
-`xoxb-` tokens. Provider refresh and user OAuth credentials are outside this path.
+Replace the resident, engine and reference placeholders with this cohort's exact
+inventory. An empty `hobnob[ledger]` disables projection. Each operation has its own
+declarations: identity does not inherit serve's authority. The repeated references
+record both flows; DLS sync deduplicates provider reads by reference. The operation
+names are `hobnob:serve` and `hobnob:identity`, supplied by zshctl's corresponding
+`:execute:` frames. DLS splits declaration keys at the **last** colon.
+Add this reviewed line to the existing
+`~/.config/dls/config.zsh` without replacing its other contents:
 
-Prepare dependencies and compiled source before handling credentials:
+```zsh
+source "$HOME/.hobnob/config.zsh" || exit 78
+```
+
+DLS sources the file in **every new DLS process**, including help, status, stop
+and unrelated operations. With this fail-closed bridge, a missing or broken cohort
+file makes all of them exit 78; an already-running server is unaffected. Restore
+or fix the file, or remove the bridge, to recover command access. Do not edit it
+mid-command expecting an isolated Hobnob change.
+
+A running server keeps its startup values; neither the operation nor the Hobnob
+launcher re-reads the file. Config edits require
+review, synchronization when secrets change, and DLS restart before restarting
+Hobnob. DLS's current status checks command-source drift, not sourced configuration
+drift. `hobnob status` reports the running generation's admitted attention and
+ledger settings, not whatever is now on disk. The participant CLI does not source
+this file and never receives the secret inventory.
+
+The first local setup assumes DLS already uses its ordinary encrypted snapshot
+source. Source mode, recipient and synchronization remain DLS's own reviewed setup;
+Hobnob does not replace them. App and bot tokens are created in Slack and kept in
+1Password. This path accepts non-rotating `xapp-` and `xoxb-` pairs, not user OAuth
+credentials. There is no token-import command, opaque custody record, admission
+hook, application-snapshot API or second inventory.
+
+After reviewing the extension and configuration, link the stable directory once
+from this checkout:
 
 ```sh
-npm ci --ignore-scripts
-npm run build
-HOBNOB_ATTENTION_SLUG=resident node tools/prepare-review.mjs
+dls extend link "$PWD/dls"
 ```
 
-This copies compiled runtime and dependency bytes into a read-only release under
-`.review/releases/<digest>/` and writes a candidate DLS shell operation containing
-the complete inventory's expected hash. It rejects changed, missing or added
-files and symlinks. A working-tree rebuild cannot mix a running generation's
-imports. The build removes stale compiled output, including retired entry points.
-Review the source, copied release, generated operation, state path, attention
-destination and observational ledger endpoint (`HOBNOB_LEDGER_URL`, default
-`ws://127.0.0.1:6502`). The hash pins code and dependencies; DLS configuration pins
-the separate static credential inventory.
+Use the normal human-authorized `dls sync`, `dls stop` (if running) and `dls serve`
+ceremony to load the declared inventory. Then `hobnob serve` invokes the nested
+`dls hobnob serve` command. The extension takes no arguments and derives the
+checkout from its own source path, resolving the extension symlink—not the caller's
+working directory. It writes the complete counted map with plain `print`/`printf`
+into a pipe, duplicates the read end onto fd 3, disconnects stdin, and launches
+`libexec/serve` with only the allowlisted HOME/PATH/TMPDIR/XDG environment and
+already-admitted non-secret settings. Tokens never enter argv, child environments
+or plaintext files. DLS's ordinary scalar masking remains in effect.
 
-Only after review, link `.review/dls/` using `dls extend link PATH`, merge the
-secret declarations, and run the normal human-authorized `dls sync`, `dls stop`
-(if running) and `dls serve` ceremony. Preparation installs nothing and restarts
-nothing. Regenerating reviewed code requires renewed review and a DLS restart.
-Adding an application or changing its 1Password token requires declaration review
-as applicable, synchronization and DLS restart, then Hobnob restart. Rebuilding
-Hobnob is unnecessary when only the declared application inventory changes.
-Stop Hobnob explicitly first when replacing a running generation: stopping DLS
-does not recall already-admitted commands.
+The Hobnob-owned launcher selects this checkout's built entry point and Node from
+the DLS server's PATH admitted at startup, not the caller's PATH. It waits for the
+foreground daemon and reports launch failure or unexpected exit through Muster.
+It never reads the credential pipe and closes its copy before invoking Muster.
+Node validates complete pairs, unique keys, token shapes and the 64-pair/1-MiB
+bounds, then closes fd 3 before creating children. Missing loaded values refuse
+admission rather than triggering provider access. Normal missing-build, malformed
+configuration and process errors remain errors; there is no SHA or source-review
+gate and no generated release directory.
 
-The command process verifies the release, then writes its complete request-local
-secret map through one inherited pipe using shell builtins. No argument names a
-secret, vault item or registry path. The frame declares its row count; Node
-requires exact complete pairs, unique keys, bounded bytes and valid token shapes
-before creating any Slack client. The limit is 64 credential pairs and 1 MiB.
-Node closes the pipe before spawning Muster. Neither tokens nor the frame are
-written to a plaintext file, external arguments or child environments. DLS's
-ordinary scalar masking applies. Verification runs in the command process and
-does not occupy the broker's synchronous admission hook or token-custody path.
+### Identity before registration
 
-Node starts with only reviewed HOME, PATH, TMPDIR and XDG configuration/state
-variables. Node options, TLS overrides and proxy variables are excluded.
-Read-only release permissions prevent accidental rebuilds, not deliberate
-same-user rewriting between verification and use.
+After DLS has admitted the reviewed identity operation and declarations, run
+`dls hobnob identity RESIDENT ENGINE`. The server validates both non-secret names
+and passes only their complete pair over fd 3 to the checkout-owned one-shot
+utility. It closes that descriptor before creating a client, sends only the bot
+token to [auth.test](https://docs.slack.dev/reference/methods/auth.test/), then uses
+the returned bot/workspace IDs with
+[bots.info](https://docs.slack.dev/reference/methods/bots.info/). The latter requires
+`users:read`, already included in Hobnob's manifest. No daemon or registration is
+needed, and no operational state, instructions or ledger facts are written.
 
-`status` reports the daemon generation and start time, each engine's admission
-standing and last verification time, and verified Slack identities. A later
-registration absent from the admitted map is `not-admitted`; restarting Hobnob
-alone cannot supply values missing from DLS's loaded inventory. Status does not
-inspect 1Password or claim to detect token rotation. The running generation keeps
-its original admitted credentials and immutable routes.
-Socket connection retries are separate from social submission retries. Temporary
+Success is one JSON record, at most 1024 bytes. It contains `slug`, `engine`,
+`team`, `app`, `bot-user`, `bot`, `enterprise`, `installation-team` and
+`enterprise-install`, plus a `verification` object. IDs are bounded and
+cross-checked; names, URLs, raw responses, tokens and SDK errors are not printed.
+Check the returned team/app against the intended installation before registering.
+Pass a non-null `enterprise` to `register --enterprise`; omit that flag for null.
+This workspace-only setup reports `enterprise-install: false`: do not pass the
+boolean `--enterprise-install` flag. Org-wide or incomplete identities are refused,
+not inferred. Lookup failures print no partial record, use fixed error codes and
+do not retry. `identity_lookup_unknown` means the read could not be established,
+not that a Slack mutation occurred.
+
+`verification.botToken` names the two identity reads; `verification.appToken` is
+`shape-checked-not-verified`. The app token is not sent during setup and its
+pairing is not proved here. The daemon's existing Socket Mode hello remains that
+proof. This is not token extraction, an arbitrary Slack-method interface or a
+generated runtime. Adding this operation requires extension/config review and a
+DLS restart; identical references already in the snapshot need no new sync.
+
+## Build and process lifecycle
+
+For a code/dependency update, **stop Hobnob and wait for its actual foreground
+process to exit**, then build and start it again:
+
+```sh
+hobnob stop
+# Wait for the earlier `hobnob serve` invocation to return after its drain.
+npm ci --ignore-scripts # when dependencies need installing/replacing
+npm run build
+hobnob serve
+```
+
+The stop acknowledgment means stopping, not exited. Shutdown drains active work
+for up to 30 seconds and leaves unfinished markers recoverable. Do not delete or
+replace `dist/` or dependencies underneath that process. A failed build removes
+its disposable output; a successful build clears stale compiled entry points.
+Tests also rebuild. DLS remains running throughout ordinary code changes: no
+extension regeneration, hash review, inventory copy or DLS restart is involved.
+Changes to the stable secret-flow extension or cohort config require their own
+review/DLS restart; changing inventory alone does not require a Hobnob rebuild.
+
+`dls stop` stops future admission, not already-admitted Hobnob processes. Stop
+Hobnob separately when replacing credentials. The running generation keeps its
+original admitted map and immutable Slack routes. Status reports generation,
+PID, start time, admitted launch settings, engine admission/verification and Slack
+identities. It does not inspect 1Password or claim to detect rotation or attest a
+code version. Blank foreground liveness writes let a departed DLS reader trigger
+a safe drain and unexpected-exit attention. A deliberate stop does not restart
+residents.
+
+Socket retries remain separate from social-submission retries. Temporary
 verification failures retry locally; matching envelopes remain unacknowledged
-until the registered installation is ready. Reconnect status is visible and
-another bounded history sweep follows readiness.
-
-`hobnob stop` uses the separate operator socket. It stops new requests and drains
-active work for up to 30 seconds before terminating, leaving unfinished markers
-for recovery. It does not restart itself. `dls stop` stops future admission and
-does not stop already-admitted commands. Blank foreground pipe liveness writes
-allow a departed DLS reader to trigger a safe drain and unexpected exit, so the
-reviewed wrapper reports it through the configured attention route.
+until the installation is ready. Reconnect status is visible and another bounded
+history sweep follows readiness.
 
 ## First application ceremony
 
@@ -249,30 +373,33 @@ Start with one resident, one internal Slack application and one workspace.
    App Home's Messages tab if needed for direct messages. See Slack's
    [Socket Mode setup](https://docs.slack.dev/tools/python-slack-sdk/socket-mode/index.html).
 2. Save both tokens in the intended 1Password item. Put only its references and
-   the resident/engine keys in the DLS declarations above.
-3. Record the app ID and the installation's team ID, bot user ID and bot ID.
-   Slack's [auth.test response](https://docs.slack.dev/reference/methods/auth.test/)
-   supplies the latter three during the authorized setup check. Use those exact
-   IDs in `hobnob register --slug resident --engine workspace --team T...`
-   `--app A... --bot-user U... --bot B...`. Registration preserves the existing
-   main-seat instructions and adds the resident participation block.
-4. Review the launch candidate and declarations, link the extension, then
-   synchronize and restart DLS in the trusted terminal. Choose the foreground
-   process home and attention destination before `hobnob serve`.
-5. Check `hobnob status`: the engine must be admitted and ready, with the expected
+   resident/engine keys in both the serve and identity declarations above.
+3. Build Hobnob, review `dls/` and `~/.hobnob/config.zsh`, link the stable extension,
+   then synchronize and restart DLS in the trusted terminal. No ad hoc token read
+   or secret-bearing shell command is needed for registration.
+4. Run `dls hobnob identity resident workspace`. Check the returned team and app
+   against the intended installation. Use the returned IDs in
+   `hobnob register --slug resident --engine workspace --team T...`
+   `--app A... --bot-user U... --bot B...`, adding `--enterprise E...` when present.
+   Registration preserves the existing main-seat instructions and adds the
+   resident participation block. It is still unverified until daemon startup.
+5. Choose the foreground process home and configured attention destination, run
+   `hobnob serve`, then check `hobnob status`: the engine must be admitted and ready, with the expected
    app/workspace/bot identity. Invite it into a test channel, mention it and send
    it a DM. Verify the complete Muster document, ordinary inbox nudge, resident
    response and durable receipt before expanding to more applications.
 
+For another app, declare both flows, sync any new references and restart DLS,
+run identity, register, then restart Hobnob. Identity alone does not require a
+Hobnob restart or a running daemon.
+
 ## Process home and live acceptance
 
-The daemon has no service-manager dependency. A native process is the direct fit
-for DLS's inherited startup pipe, local control sockets and host-side Muster.
-A VM deployment needs a reviewed confidential host-to-guest startup stream,
-credentialless control forwarding, and a host-side Muster delivery/attention
-bridge. Keep SQLite on the guest's local disk rather than a host shared/synced
-folder. The foreground owner must still wait, report unexpected exit and honor a
-deliberate stop. Merely putting Node in a VM does not supply those boundaries.
+The daemon is a local foreground process with no service-manager dependency. DLS
+hands it the inherited startup pipe; its launcher waits, reports unexpected exit
+and honors deliberate stop. Keep SQLite on local disk. Hosting elsewhere is a
+future replacement of this plain process/credential boundary, not an abstraction
+in this implementation.
 
 Live acceptance must separately verify app/bot token pairing, Slack hello and
 connection refresh, current bot permissions, real file sharing, own-message

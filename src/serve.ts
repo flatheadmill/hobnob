@@ -1,15 +1,20 @@
-/** Only the reviewed DLS operation invokes this entry point. No token flags or
- * environment variables are accepted. Its foreground parent owns attention if
- * this process exits unexpectedly; service managers are optional deployment. */
+/** The stable DLS handoff invokes the Hobnob launcher, then this entry point.
+ * No token flags or environment variables are accepted. The foreground parent
+ * owns attention if this process exits unexpectedly. */
 import { readAdmission } from "./credentials.js";
 import { start } from "./runtime.js";
-import { requireThat, Refusal, object } from "./model.js";
+import { requireThat, Refusal, object, name } from "./model.js";
 async function main(): Promise<void> {
-  const [fd, directory, reviewedSource, ledgerUrl] = process.argv.slice(2);
+  const [fd, directory, ledgerUrl, attention, ...extra] = process.argv.slice(2);
   requireThat(
-    fd && directory && reviewedSource && /^[a-f0-9]{64}$/.test(reviewedSource),
-    "reviewed_startup_required",
+    fd === "3" &&
+      directory &&
+      directory.startsWith("/") &&
+      attention &&
+      !extra.length,
+    "invalid_startup_arguments",
   );
+  name(attention);
   const credentials = readAdmission(Number(fd));
   let fail: (() => void) | undefined;
   let outputClosed = false;
@@ -29,8 +34,8 @@ async function main(): Promise<void> {
   const runtime = await start(
     {
       directory,
-      reviewedSource,
       ledgerUrl,
+      attention,
       terminate: (failed) => process.exit(failed ? 1 : 0),
     },
     credentials,
@@ -55,8 +60,7 @@ async function main(): Promise<void> {
   }, 10_000);
   if (!outputClosed)
     process.stdout.write(
-      JSON.stringify({ service: "hobnob", state: "started", reviewedSource }) +
-        "\n",
+      JSON.stringify({ service: "hobnob", state: "started" }) + "\n",
     );
   process.exitCode = (await runtime.stopped) ? 1 : 0;
   running = false;

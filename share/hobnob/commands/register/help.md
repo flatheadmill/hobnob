@@ -27,5 +27,10 @@ Set enterprise install.
 # man
 ## DESCRIPTION
 Record an unverified route and resident instructions. Output is exact JSON records.
+Obtain team, app, bot-user and bot IDs with `dls hobnob identity RESIDENT ENGINE`
+after reviewing its separate DLS declarations. Compare team/app with the intended
+installation, and retain a non-null enterprise ID with `--enterprise`. Identity
+does not prove app-token pairing; daemon startup must still verify Socket Mode
+hello. Neither command reads tokens from 1Password directly.
 ## OPTIONS
 > options
