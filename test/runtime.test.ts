@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import { WebAPIPlatformError } from "@slack/web-api";
 import { Store } from "../src/store.js";
-import { type Route, Refusal, digest, object } from "../src/model.js";
+import { type Route, Refusal, object } from "../src/model.js";
 import { webClient, classify } from "../src/slack.js";
 import { Scheduler } from "../src/scheduler.js";
 import { parseAdmission, type Credential } from "../src/credentials.js";
@@ -70,39 +70,73 @@ const credentials = (resident: string, app: string): Credential => ({
   version: 1,
   resident,
   engine: app,
-  generation: "generation-one",
   appToken: `xapp-synthetic-${app}`,
   botToken: `xoxb-synthetic-${app}`,
 });
 
-test("startup frame rejects duplicate, malformed, foreign and oversized credentials", () => {
-  const row = (c: Credential, application = "hobnob") =>
-    [application, `${c.resident}/${c.engine}`, JSON.stringify(c)]
-      .map((s) => Buffer.from(s).toString("base64"))
-      .join("\t");
-  const c = credentials("alpha", "A1");
-  assert.deepEqual(
-    parseAdmission(Buffer.from(`DLS-ADMISSION 1\n${row(c)}\n`)),
-    [c],
-  );
-  assert.deepEqual(parseAdmission(Buffer.from("DLS-ADMISSION 1\n")), []);
+test("static startup inventory is complete, bounded, paired and independent of token custody", () => {
+  const rows = (c: Credential) => [
+    `${c.resident}/${c.engine}/app\t${c.appToken}`,
+    `${c.resident}/${c.engine}/bot\t${c.botToken}`,
+  ];
+  const frame = (lines: string[], count = lines.length) =>
+    Buffer.from(
+      `HOBNOB-CREDENTIALS 1 ${count}\n` +
+        lines.map((line) => line + "\n").join(""),
+    );
+  const a = credentials("alpha", "A1"),
+    b = credentials("beta", "A2");
+  assert.deepEqual(parseAdmission(frame(rows(a))), [a]);
+  assert.deepEqual(parseAdmission(frame([...rows(a), ...rows(b)])), [a, b]);
+  assert.deepEqual(parseAdmission(frame([])), []);
   assert.throws(
-    () =>
-      parseAdmission(Buffer.from(`DLS-ADMISSION 1\n${row(c)}\n${row(c)}\n`)),
+    () => parseAdmission(frame([...rows(a), ...rows(a)])),
     /duplicate/,
   );
   assert.throws(
-    () => parseAdmission(Buffer.from(`DLS-ADMISSION 1\n${row(c, "other")}\n`)),
+    () => parseAdmission(frame(rows(a), 4)),
+    /incomplete_admission/,
+    "a cut at a row boundary cannot silently admit a subset",
+  );
+  assert.throws(
+    () => parseAdmission(frame(rows(a), 1)),
+    /incomplete_admission/,
+  );
+  assert.throws(
+    () => parseAdmission(frame(rows(a).slice(0, 1))),
+    /incomplete_credential_pair/,
+  );
+  for (const key of [
+    "op://vault/item/field",
+    "alpha/first/app/extra",
+    "alpha:bot/first/app",
+    "alpha/first/other",
+  ])
+    assert.throws(() =>
+      parseAdmission(frame([`${key}\txapp-synthetic-private`])),
+    );
+  assert.throws(
+    () => parseAdmission(Buffer.from("DLS-ADMISSION 1\n")),
     /invalid_admission/,
   );
   assert.throws(
-    () => parseAdmission(Buffer.from("DLS-ADMISSION 1\n\n")),
-    /invalid_admission/,
+    () => parseAdmission(Buffer.from("HOBNOB-CREDENTIALS 1 0\n\n")),
+    /incomplete_admission/,
   );
   assert.throws(
     () => parseAdmission(Buffer.alloc(1048577)),
     /admission_too_large/,
   );
+  assert.throws(() => parseAdmission(frame([], 129)), /admission_too_large/);
+  for (const token of [
+    "",
+    "xoxb-wrong-kind",
+    "/private/tmp/credential-file",
+    "xapp-tab\there",
+    "xapp-carriage\rreturn",
+    "xapp-" + "a".repeat(4097),
+  ])
+    assert.throws(() => parseAdmission(frame(rows({ ...a, appToken: token }))));
 });
 
 test("pinned Web API surfaces 429 without sleeping or retrying and conceals SDK errors", async () => {
@@ -358,10 +392,6 @@ test("one daemon routes three apps, publishes prepared IDs first and keeps opera
   const late = new Store(join(directory, "state.sqlite"));
   route(late, "beta", "T2", "A4");
   late.close();
-  writeFileSync(
-    join(directory, `credential-${digest(["alpha", "A1"])}.json`),
-    JSON.stringify({ generation: "replacement" }),
-  );
   let status: Record<string, unknown> = {};
   await call(
     join(directory, "participant.socket"),
@@ -371,14 +401,23 @@ test("one daemon routes three apps, publishes prepared IDs first and keeps opera
     },
   );
   const states = status.engines as Record<string, unknown>[];
+  assert.equal(states.find((e) => e.engine === "A1")?.status, "ready");
+  assert.equal(states.find((e) => e.engine === "A1")?.admitted, true);
+  assert.ok(Number(states.find((e) => e.engine === "A1")?.verifiedAt) > 0);
+  assert.ok(Number(status.startedAt) > 0);
   assert.equal(
-    states.find((e) => e.engine === "A1")?.status,
-    "pending-restart",
+    object(states.find((e) => e.engine === "A1")?.identity).app,
+    "A1",
   );
   assert.equal(
-    states.find((e) => e.engine === "A4")?.status,
-    "pending-restart",
+    object(states.find((e) => e.engine === "A1")?.identity).team,
+    "T1",
   );
+  assert.equal(
+    states.find((e) => e.engine === "A1")?.credentialSource,
+    "dls-static-secrets",
+  );
+  assert.equal(states.find((e) => e.engine === "A4")?.status, "not-admitted");
   assert.equal(
     sockets.size,
     3,

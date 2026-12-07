@@ -89,6 +89,22 @@ export function classify(error: unknown): RemoteResult {
     return { kind: "rejected", reason: error.data.error };
   return { kind: "unknown", reason: "remote-outcome-unknown" };
 }
+// Only fixed public Slack codes enter status; SDK exception objects can contain
+// credentials. Revocation is configuration evidence, not a network retry label.
+export function authenticationFailure(error: unknown): string | null {
+  return error instanceof WebAPIPlatformError &&
+    [
+      "invalid_auth",
+      "token_revoked",
+      "not_authed",
+      "account_inactive",
+      "not_allowed_token_type",
+      "team_disabled",
+      "user_removed_from_team",
+    ].includes(error.data.error)
+    ? `slack:${error.data.error}`
+    : null;
+}
 export interface SlackClient {
   apiCall(method: string, args?: Record<string, unknown>): Promise<unknown>;
 }

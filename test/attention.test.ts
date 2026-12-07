@@ -8,6 +8,7 @@ import { Slack } from "../src/slack.js";
 import { Recovery } from "../src/recovery.js";
 import { EventEmitter } from "node:events";
 import { type Route, StorageFailure } from "../src/model.js";
+import { WebAPIPlatformError } from "@slack/web-api";
 function route(store: Store, who: string, app: string): Route {
   const route = store.register(
     { slug: who, address: who, sender: `${who}-slack`, lineage: who },
@@ -174,7 +175,6 @@ test("mis-paired bot credentials disable their route while sibling applications 
       version: 1,
       resident: r.resident,
       engine: r.app,
-      generation: "one",
       appToken: `xapp-synthetic-${r.app}`,
       botToken: `xoxb-synthetic-${r.app}`,
     })),
@@ -183,6 +183,48 @@ test("mis-paired bot credentials disable their route while sibling applications 
   assert.equal(connections.engines[1]?.status, "ready");
   assert.equal(fatal, false);
   await connections.stop();
+});
+
+test("a revoked static credential is visible as a definitive engine fault", async (t) => {
+  const store = new Store(":memory:");
+  t.after(() => store.close());
+  route(store, "alpha", "A1");
+  const connections = new Connections(
+    store,
+    new Slack(),
+    new Intake(store),
+    () => {
+      throw Error("unexpected daemon fault");
+    },
+    {
+      web: () => ({
+        async apiCall() {
+          throw new WebAPIPlatformError({ ok: false, error: "token_revoked" });
+        },
+      }),
+      socket: (_a, _t, hello) =>
+        Object.assign(new EventEmitter(), {
+          async start() {
+            hello(1);
+          },
+          async disconnect() {},
+        }),
+    },
+  );
+  t.after(() => connections.stop());
+  await connections.start([
+    {
+      version: 1,
+      resident: "alpha",
+      engine: "A1",
+      appToken: "xapp-synthetic-private",
+      botToken: "xoxb-synthetic-private",
+    },
+  ]);
+  assert.equal(connections.engines[0]?.admitted, true);
+  assert.equal(connections.engines[0]?.verifiedAt, null);
+  assert.equal(connections.engines[0]?.status, "disabled");
+  assert.equal(connections.engines[0]?.failure, "slack:token_revoked");
 });
 test("recovery preserves a page-wide high watermark and marks current source revision", async (t) => {
   const store = new Store(":memory:");
@@ -285,7 +327,6 @@ test("transient verification and reconnect readiness never ack-and-drop a matchi
       version: 1,
       resident: "alpha",
       engine: "A1",
-      generation: "one",
       appToken: "synthetic",
       botToken: "synthetic",
     },
@@ -364,7 +405,6 @@ test("a broken intake handler is app-local, while a commit fault is daemon-wide 
       version: 1,
       resident: "alpha",
       engine: "A1",
-      generation: "one",
       appToken: "synthetic",
       botToken: "synthetic",
     },

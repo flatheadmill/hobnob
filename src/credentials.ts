@@ -1,43 +1,31 @@
-/** Credentials exist only in this startup admission and the Slack clients it
- * creates. The inherited pipe closes before any child can inherit it. Ordinary
- * sockets carry resident addresses and operation IDs, never bearer tokens. */
+/** The reviewed DLS operation writes its complete predeclared static secret
+ * map as a counted Hobnob-specific frame with shell builtins. No DLS custody
+ * or snapshot API is involved. The inherited pipe closes before any child can
+ * inherit it. Ordinary sockets carry addresses and operation IDs, never tokens.
+ * Keys are resident/engine/app and resident/engine/bot. All pairs are validated
+ * before any client starts; truncation, duplicates and unrelated keys refuse
+ * the whole frame. DLS's reviewed configuration is the sole secret inventory. */
 import { closeSync, readSync } from "node:fs";
 import { name, object, requireThat, string } from "./model.js";
 export interface Credential {
   version: 1;
   resident: string;
   engine: string;
-  generation: string;
   appToken: string;
   botToken: string;
-}
-function decode(value: string): string {
-  requireThat(
-    value.length > 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value),
-    "invalid_admission",
-  );
-  const bytes = Buffer.from(value, "base64");
-  requireThat(bytes.toString("base64") === value, "invalid_admission");
-  const text = bytes.toString("utf8");
-  requireThat(
-    Buffer.from(text).equals(bytes) && !text.includes("\0"),
-    "invalid_admission",
-  );
-  return text;
 }
 export function credential(value: unknown): Credential {
   const record = object(value);
   requireThat(
     record.version === 1 &&
       Object.keys(record).sort().join(",") ===
-        "appToken,botToken,engine,generation,resident,version",
+        "appToken,botToken,engine,resident,version",
     "invalid_credential_record",
   );
   const result: Credential = {
     version: 1,
     resident: name(string(record.resident)),
     engine: name(string(record.engine)),
-    generation: name(string(record.generation)),
     appToken: string(record.appToken),
     botToken: string(record.botToken),
   };
@@ -51,35 +39,47 @@ export function credential(value: unknown): Credential {
 export function parseAdmission(frame: Buffer): Credential[] {
   requireThat(frame.length <= 1048576, "admission_too_large");
   const text = frame.toString("utf8");
+  const end = text.indexOf("\n");
+  const header = /^HOBNOB-CREDENTIALS 1 (0|[1-9][0-9]{0,2})$/.exec(
+    text.slice(0, end),
+  );
   requireThat(
-    text.startsWith("DLS-ADMISSION 1\n") && text.endsWith("\n"),
+    header && text.endsWith("\n") && Buffer.from(text).equals(frame),
     "invalid_admission",
   );
-  const body = text.slice("DLS-ADMISSION 1\n".length);
+  const count = Number(header[1]);
+  requireThat(count <= 128, "admission_too_large");
+  const body = text.slice(end + 1);
   const rows = body === "" ? [] : body.slice(0, -1).split("\n");
-  requireThat(rows.length <= 64, "admission_too_large");
-  const identities = new Set<string>();
-  return rows.map((row) => {
+  requireThat(rows.length === count, "incomplete_admission");
+  const keys = new Set<string>();
+  const pairs = new Map<string, Partial<Credential>>();
+  for (const row of rows) {
     const fields = row.split("\t");
+    requireThat(fields.length === 2, "invalid_admission");
+    const key = fields[0]!,
+      value = fields[1]!;
+    requireThat(!keys.has(key), "duplicate_secret_key");
+    keys.add(key);
+    const [resident, engine, kind, extra] = key.split("/");
     requireThat(
-      fields.length === 3 && decode(fields[0]!) === "hobnob",
-      "invalid_admission",
+      resident &&
+        engine &&
+        !extra &&
+        key.split("/").length === 3 &&
+        (kind === "app" || kind === "bot"),
+      "invalid_static_secret_key",
     );
-    const identity = decode(fields[1]!);
-    requireThat(!identities.has(identity), "duplicate_credential");
-    identities.add(identity);
-    let value: unknown;
-    try {
-      value = JSON.parse(decode(fields[2]!));
-    } catch {
-      throw Error("invalid_credential_record");
-    }
-    const record = credential(value);
-    requireThat(
-      identity === `${record.resident}/${record.engine}`,
-      "credential_identity_mismatch",
-    );
-    return record;
+    name(resident);
+    name(engine);
+    const identity = `${resident}/${engine}`;
+    const pair = pairs.get(identity) ?? { version: 1, resident, engine };
+    pair[kind === "app" ? "appToken" : "botToken"] = value;
+    pairs.set(identity, pair);
+  }
+  return [...pairs.values()].map((pair) => {
+    requireThat(pair.appToken && pair.botToken, "incomplete_credential_pair");
+    return credential(pair);
   });
 }
 export function readAdmission(fd: number): Credential[] {

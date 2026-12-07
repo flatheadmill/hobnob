@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, lstatSync } from "node:fs";
 import { join } from "node:path";
-export function inventory(root) {
+function inventory(root) {
   if (!lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink())
     throw Error("unsafe release");
   const files = [];
@@ -30,11 +30,10 @@ export function inventory(root) {
     )
     .join("");
 }
-if (process.argv[2]) {
-  try {
-    if (inventory(process.argv[2]) !== readFileSync(process.argv[3], "utf8"))
-      process.exitCode = 69;
-  } catch {
+try {
+  if (process.argv.length !== 4) throw Error("two paths required");
+  if (inventory(process.argv[2]) !== readFileSync(process.argv[3], "utf8"))
     process.exitCode = 69;
-  }
+} catch {
+  process.exitCode = 69;
 }

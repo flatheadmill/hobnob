@@ -7,7 +7,13 @@
  */
 import { SocketModeClient } from "@slack/socket-mode";
 import type { SlackWebSocket } from "@slack/socket-mode/dist/src/SlackWebSocket.js";
-import { quietLogger, webClient, type SlackClient, Slack } from "./slack.js";
+import {
+  quietLogger,
+  webClient,
+  type SlackClient,
+  Slack,
+  authenticationFailure,
+} from "./slack.js";
 import { type Credential } from "./credentials.js";
 import { Store } from "./store.js";
 import { Intake, installationMatches } from "./intake.js";
@@ -35,8 +41,8 @@ export class VerifiedSocket extends SocketModeClient {
     // let Connections schedule the next attempt. No social mutation uses this.
     try {
       return await super.start();
-    } catch {
-      this.failed("connection-start-failed");
+    } catch (error) {
+      this.failed(authenticationFailure(error) ?? "connection-start-failed");
       return { ok: false };
     }
   }
@@ -76,7 +82,8 @@ export interface EngineState {
   route: string;
   engine: string;
   resident: string;
-  generation: string | null;
+  admitted: boolean;
+  verifiedAt: number | null;
   status: string;
   lastAccepted: number | null;
   failure: string | null;
@@ -139,11 +146,12 @@ export class Connections {
       );
       const state: EngineState = {
         ...binding,
-        generation: found?.generation ?? null,
+        admitted: !!found,
+        verifiedAt: null,
         status: !binding.enabled
           ? "disabled"
           : !found
-            ? "pending-restart"
+            ? "not-admitted"
             : "verifying",
         lastAccepted: null,
         failure: null,
@@ -203,6 +211,7 @@ export class Connections {
             return;
           }
           entry.state.status = "ready";
+          entry.state.verifiedAt = Date.now();
           entry.state.readyEpoch = (entry.state.readyEpoch ?? 0) + 1;
           entry.state.failure = null;
           this.slack.add(entry.route, entry.client, (url) => {
@@ -260,8 +269,14 @@ export class Connections {
             ready(entry);
           } catch (error) {
             entry.state.status =
-              error instanceof Refusal ? "disabled" : "verification-retry";
-            entry.state.failure = "bot-verification-failed";
+              error instanceof Refusal || authenticationFailure(error)
+                ? "disabled"
+                : "verification-retry";
+            entry.state.failure =
+              authenticationFailure(error) ??
+              (error instanceof Refusal
+                ? error.code
+                : "bot-verification-failed");
           }
         };
         await Promise.all(group.map(verify));
@@ -280,7 +295,9 @@ export class Connections {
           (reason) => {
             connected = false;
             managed = false;
-            permanent = reason === "application-token-mismatch";
+            permanent =
+              reason === "application-token-mismatch" ||
+              reason.startsWith("slack:");
             appState.status = permanent ? "failed" : "retrying";
             appState.warning = reason;
             nextStart = Date.now() + 5000;
@@ -314,7 +331,7 @@ export class Connections {
           );
           const missing = this.engines.some(
             (e) =>
-              e.status === "pending-restart" &&
+              e.status === "not-admitted" &&
               (body.type === "block_actions"
                 ? body.api_app_id === app &&
                   object(body.team).id === this.store.route(e.route).team

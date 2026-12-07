@@ -1,6 +1,7 @@
 // Build a review candidate, never install it or restart a live broker. The DLS
 // operation pins this manifest's hash and checks every runtime/dependency byte
-// before credential admission. DLS pins the shell, not its transitive JS imports.
+// before passing admitted credentials to Node. DLS pins the shell, not its
+// transitive JS imports; its static map is already present in the command island.
 import { createHash } from "node:crypto";
 import {
   readdirSync,
@@ -14,10 +15,12 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inventory } from "./verify-release.mjs";
+import { spawnSync } from "node:child_process";
 const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), ".."));
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+if (process.argv.length !== 2)
+  throw Error("usage: node tools/prepare-review.mjs");
 const files = ["package.json", "package-lock.json"];
 function collect(directory) {
   for (const entry of readdirSync(join(root, directory), {
@@ -64,8 +67,20 @@ if (!existsSync(release)) {
   }
   seal(release);
 }
-if (inventory(release) !== manifest)
-  throw Error("existing release differs; refuse overwrite");
+// Invoke the same unconditional verifier CLI used by DLS. Importing a guarded
+// CLI risks a silent success when argv and import.meta.url spell a symlink path
+// differently. Nonzero, signal or spawn failure all refuse this candidate.
+const verified = spawnSync(
+  process.execPath,
+  [
+    join(root, "tools/verify-release.mjs"),
+    release,
+    join(directory, "runtime.sha256"),
+  ],
+  { stdio: "inherit" },
+);
+if (verified.error || verified.status !== 0)
+  throw Error("release verification failed; refuse overwrite");
 const verifier = join(directory, "verify-release.mjs");
 copyFileSync(join(root, "tools/verify-release.mjs"), verifier);
 const verifierDigest = sha(readFileSync(verifier));
@@ -91,9 +106,12 @@ if (!attention || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(attention))
 const command = `function :help:hobnob-serve { help='# desc -- run the reviewed Hobnob daemon' }
 function :args:hobnob-serve { eval "$(args -bx h,help -- \"$@\")" }
 function :execute:hobnob-serve { (( $# == 0 )) || return 64; dls_execute "$@" }
-function :admit:hobnob-serve {
-    emulate -L zsh -o pipefail
+function :dls:hobnob-serve {
+    emulate -L zsh -o pipefail -o no_bgnice
     (( $# == 0 )) || return 64
+    (( \${#secret} > 0 && \${#secret} <= 128 )) || return 78
+    # Verification runs in the command island, not the broker's synchronous
+    # admission hook. No opaque token-custody flush or provider call is needed.
     # Verify the manifest itself before trusting the paths or hashes it declares.
     typeset expected=${quote(digest)} actual
     actual=$(command /usr/bin/shasum -a 256 < ${quote(join(directory, "runtime.sha256"))}) || return 69
@@ -101,31 +119,15 @@ function :admit:hobnob-serve {
     actual=$(command /usr/bin/shasum -a 256 < ${quote(verifier)}) || return 69
     [[ \${actual%% *} = ${quote(verifierDigest)} ]] || return 69
     command /usr/bin/env -i ${environment} ${quote(node)} ${quote(verifier)} ${quote(release)} ${quote(join(directory, "runtime.sha256"))} || return 69
-    dls_token_snapshot hobnob || return $?
-    typeset frame=$REPLY row application identity record value
-    typeset -a rows=( "\${(@f)frame}" ) masks=()
-    rows[1]=(); rows[-1]=()
-    for row in "\${rows[@]}"; do
-        application=\${row%%$'\\t'*}; row=\${row#*$'\\t'}
-        identity=\${row%%$'\\t'*}; value=\${row#*$'\\t'}
-        builtin print -rn -- "$value" | command base64 -d | slurp record || return 65
-        builtin print -rn -- "$record" | command jq -e '
-            type == "object" and (keys | sort) == ["appToken","botToken","engine","generation","resident","version"] and
-            .version == 1 and ([.resident,.engine,.generation] | all(type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"))) and
-            (.appToken | test("^xapp-[A-Za-z0-9-]{8,4096}$")) and (.botToken | test("^xoxb-[A-Za-z0-9-]{8,4096}$"))
-        ' > /dev/null 2>&1 || return 65
-        value=$(builtin print -rn -- "$record" | command jq -r '.resident + "/" + .engine' | command tr -d '\\n' | command base64 | command tr -d '\\n') || return 65
-        [[ $value = $identity ]] || return 65
-        value=$(builtin print -rn -- "$record" | command jq -r '.appToken,.botToken') || return 65
-        masks+=( "\${(@f)value}" )
-    done
-    dls_admit_snapshot startup "\${masks[@]}"
-}
-function :dls:hobnob-serve {
-    emulate -L zsh -o pipefail -o no_bgnice
     # The builtin writes into a pipe. No here-string, plaintext file, argv or
     # environment secret survives. Node closes fd 3 before spawning Muster.
-    builtin print -rn -- "$secret[startup]" | (
+    {
+        builtin print -r -- "HOBNOB-CREDENTIALS 1 \${#secret}"
+        typeset key
+        for key in \${(ok)secret}; do
+            builtin printf '%s\\t%s\\n' "$key" "$secret[$key]"
+        done
+    } | (
         # Duplicate only after the pipeline has installed stdin. Combining the
         # descriptor swap with the pipeline command's redirects can duplicate
         # /dev/null under Zsh's multio setup instead of the admission pipe.

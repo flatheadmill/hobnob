@@ -18,15 +18,7 @@ import { call } from "./ipc.js";
 import { manifest } from "./acts.js";
 import { Store } from "./store.js";
 import { privateDirectory } from "./runtime.js";
-import {
-  limits,
-  name,
-  object,
-  Refusal,
-  requireThat,
-  string,
-  digest,
-} from "./model.js";
+import { limits, name, object, Refusal, requireThat, string } from "./model.js";
 
 function argumentsOf(
   args: string[],
@@ -171,29 +163,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         store.close();
       }
     }
-    return;
-  }
-  if (command === "credential-generation") {
-    requireThat(
-      resident && args.engine && args.generation,
-      "credential_identity_required",
-    );
-    privateDirectory(directory);
-    const metadata = {
-      resident,
-      engine: name(string(args.engine)),
-      generation: name(string(args.generation)),
-    };
-    const file = join(
-      directory,
-      `credential-${digest([resident, metadata.engine])}.json`,
-    );
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    writeFileSync(temporary, JSON.stringify(metadata), {
-      flag: "wx",
-      mode: 0o600,
-    });
-    renameSync(temporary, file);
     return;
   }
   if (command === "operator-reopen") {

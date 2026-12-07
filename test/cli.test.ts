@@ -142,7 +142,7 @@ test("registration preserves existing main-seat instructions without adopting or
   );
 });
 
-test("reviewed DLS candidate validates snapshot shape and refuses source drift before admission", async (t) => {
+test("reviewed DLS candidate uses only fixed static secrets and refuses missing values or release drift", async (t) => {
   const temporary = mkdtempSync(join(realpathSync(tmpdir()), "hobnob-review-"));
   t.after(() => {
     const unseal = (path: string) => {
@@ -163,14 +163,21 @@ test("reviewed DLS candidate validates snapshot shape and refuses source drift b
     join(repo, "tools/verify-release.mjs"),
     join(temporary, "tools/verify-release.mjs"),
   );
+  for (const file of ["model.js", "credentials.js"])
+    copyFileSync(
+      join(repo, "dist/src", file),
+      join(temporary, "dist/src", file),
+    );
   writeFileSync(join(temporary, "package.json"), '{"type":"module"}');
   writeFileSync(join(temporary, "package-lock.json"), "{}");
   writeFileSync(
     join(temporary, "dist/src/serve.js"),
     `import { readFileSync,closeSync } from 'node:fs';
+import { parseAdmission } from './credentials.js';
 const frame=readFileSync(3,'utf8'); closeSync(3);
-if(!frame.startsWith('DLS-ADMISSION 1\\n') || JSON.stringify(process.env).includes('xapp-synthetic-private') || process.env.NODE_TLS_REJECT_UNAUTHORIZED || process.env.NODE_USE_ENV_PROXY || process.env.HTTPS_PROXY || process.env.NODE_EXTRA_CA_CERTS) process.exit(91);
-process.stdout.write('startup pipe accepted\\n');\n`,
+const credentials = parseAdmission(Buffer.from(frame));
+if(![1,2].includes(credentials.length) || credentials[0].resident !== 'alpha' || credentials[0].appToken !== 'xapp-synthetic-private' || credentials[0].botToken !== 'xoxb-synthetic-private' || JSON.stringify(process.env).includes('synthetic-private') || JSON.stringify(process.argv).includes('synthetic-private') || process.env.NODE_TLS_REJECT_UNAUTHORIZED || process.env.NODE_USE_ENV_PROXY || process.env.HTTPS_PROXY || process.env.NODE_EXTRA_CA_CERTS) process.exit(91);
+process.stdout.write('startup pipe accepted '+credentials.length+'\\n');\n`,
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -194,30 +201,75 @@ process.stdout.write('startup pipe accepted\\n');\n`,
   env.PATH = join(temporary, "bin") + ":" + (process.env.PATH ?? "");
   const operation = JSON.parse(prepared.out).operation as string;
   const release = JSON.parse(prepared.out).release as string;
-  const c = {
-    version: 1,
-    resident: "alpha",
-    engine: "first",
-    generation: "one",
-    appToken: "xapp-synthetic-private",
-    botToken: "xoxb-synthetic-private",
-  };
-  const row = ["hobnob", "alpha/first", JSON.stringify(c)]
-    .map((value) => Buffer.from(value).toString("base64"))
-    .join("\t");
-  writeFileSync(join(temporary, "fixture-frame"), `DLS-ADMISSION 1\n${row}\n`);
   const zshctl = realpathSync(
     spawnSync("which", ["zshctl"], { encoding: "utf8" }).stdout.trim(),
   );
   const slurp = join(dirname(dirname(zshctl)), "share/zshctl/functions/slurp");
+  const dls = process.env.DLS_SOURCE ?? join(repo, "../dls");
   const script = join(temporary, "probe.zsh");
   writeFileSync(
     script,
-    `emulate -L zsh -o pipefail\nautoload -Uz '${slurp}'\nsource '${operation}'\ntypeset -A secret=()\nfunction dls_token_snapshot { REPLY=$(<'${temporary}/fixture-frame')$'\\n'; fixture_frame=$REPLY; }\nfunction dls_admit_snapshot { [[ $# == 3 ]] || return 65; secret[$1]=$fixture_frame; }\n:admit:hobnob-serve || exit $?\n:dls:hobnob-serve\n`,
+    `emulate -L zsh -o pipefail
+autoload -Uz '${slurp}'
+fpath=( '${dls}/share/dls/functions' $fpath )
+autoload -Uz dls_ref dls_decode _dls_cache_require
+source '${dls}/share/dls/commands/serve/command.zsh'
+source '${operation}'
+# Exercise the existing static resolver with a warmed synthetic snapshot. A
+# cache miss must fail rather than contact op. No live broker is started.
+function dls_fetch { print -ru2 'unexpected provider access'; return 99; }
+function abend { exit 98; }
+typeset _dls_source=snapshot REPLY=''
+typeset -A secret=() dls_files=() dls_secrets=() _dls_cache=()
+typeset -a _dls_masks=()
+dls_secrets[hobnob-serve:alpha/first/app]='Fake/Vault/Item/app'
+dls_secrets[hobnob-serve:alpha/first/bot]='Fake/Vault/Item/bot'
+_dls_cache[Fake/Vault/Item/app]='${Buffer.from("xapp-synthetic-private").toString("base64")}'
+_dls_cache[Fake/Vault/Item/bot]='${Buffer.from("xoxb-synthetic-private").toString("base64")}'
+if [[ \${1:-} = expand ]]; then
+    dls_secrets[hobnob-serve:beta/second/app]='Fake/Vault/Item/app'
+    dls_secrets[hobnob-serve:beta/second/bot]='Fake/Vault/Item/bot'
+fi
+[[ \${1:-} != cache-miss ]] || unset '_dls_cache[Fake/Vault/Item/bot]'
+_dls_resolve_secrets hobnob-serve || exit $?
+(( \${#_dls_masks} == \${#secret} )) || exit 97
+[[ \${1:-} != missing ]] || unset 'secret[alpha/first/bot]'
+[[ \${1:-} != wrong ]] || secret[alpha/first/app]='xoxb-wrong-kind'
+[[ \${1:-} != oversized ]] || secret[alpha/first/app]=xapp-\${(l:4097::a:)}
+[[ \${1:-} != newline ]] || secret[alpha/first/bot]=$'xoxb-synthetic\\nprivate'
+[[ \${1:-} != extra ]] || secret[unselected]='xapp-not-selected'
+if [[ \${1:-} = flags ]]; then :dls:hobnob-serve --secret unselected; exit $?; fi
+(( ! \${+functions[:admit:hobnob-serve]} )) || exit 96
+:dls:hobnob-serve
+`,
   );
   const good = await run("zsh", [script], env);
   assert.equal(good.code, 0, good.err + good.out);
-  assert.equal(good.out, "startup pipe accepted\n");
+  assert.equal(good.out, "startup pipe accepted 1\n");
+  const expanded = await run("zsh", [script, "expand"], env);
+  assert.equal(expanded.code, 0, expanded.err);
+  assert.equal(
+    expanded.out,
+    "startup pipe accepted 2\n",
+    "a new predeclared pair works with the same reviewed launcher",
+  );
+  for (const mode of [
+    "missing",
+    "wrong",
+    "oversized",
+    "newline",
+    "cache-miss",
+    "flags",
+    "extra",
+  ]) {
+    const refused = await run("zsh", [script, mode], env);
+    assert.notEqual(refused.code, 0, mode);
+    assert.equal(refused.out, "");
+    assert.ok(!refused.err.includes("synthetic-private"));
+    assert.ok(!refused.err.includes("unexpected provider access"));
+  }
+  assert.ok(!readFileSync(operation, "utf8").includes("dls_token_"));
+  assert.ok(!readFileSync(operation, "utf8").includes("dls_admit_snapshot"));
   writeFileSync(
     join(temporary, "dist/src/serve.js"),
     'throw Error("drifted source must never execute");',
@@ -254,6 +306,18 @@ process.stdout.write('startup pipe accepted\\n');\n`,
   assert.equal(drift.code, 69);
   assert.equal(drift.out, "");
   assert.ok(!drift.err.includes("synthetic-private"));
+  const verifierLink = join(temporary, "verifier-link.mjs");
+  symlinkSync(join(temporary, "tools/verify-release.mjs"), verifierLink);
+  const viaLink = await run(
+    process.execPath,
+    [verifierLink, release, JSON.parse(prepared.out).manifest as string],
+    env,
+  );
+  assert.equal(
+    viaLink.code,
+    69,
+    "the verifier fails closed even when invoked through a symlink",
+  );
 });
 
 test("a prepared record without a terminal result remains unknown on local EOF", async (t) => {
@@ -293,7 +357,7 @@ test("a departed foreground reader drains and reports unexpected exit without an
     error += bytes;
   });
   child.stdout!.destroy();
-  (child.stdio[3] as Writable).end("DLS-ADMISSION 1\n");
+  (child.stdio[3] as Writable).end("HOBNOB-CREDENTIALS 1 0\n");
   const code = await new Promise<number | null>((resolve, reject) => {
     child.on("error", reject);
     child.on("close", resolve);

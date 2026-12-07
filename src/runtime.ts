@@ -5,7 +5,7 @@
  * not restart any resident. All filesystem state stays in one local directory.
  */
 import { join } from "node:path";
-import { mkdirSync, lstatSync, readFileSync } from "node:fs";
+import { mkdirSync, lstatSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { own } from "./owner.js";
 import { Store } from "./store.js";
@@ -17,7 +17,7 @@ import { Connections, type ConnectionFactories } from "./connections.js";
 import { Delivery, type SendDocument } from "./delivery.js";
 import { Recovery } from "./recovery.js";
 import { listen } from "./ipc.js";
-import { name, object, requireThat, string, digest } from "./model.js";
+import { name, object, requireThat, string } from "./model.js";
 import type { Credential } from "./credentials.js";
 import { Files } from "./files.js";
 import { Ledger } from "./ledger.js";
@@ -59,6 +59,7 @@ export async function start(
     throw error;
   }
   const generation = randomUUID();
+  const startedAt = Date.now();
   const slack = new Slack(
     Date.now,
     (op, evidence) =>
@@ -131,6 +132,7 @@ export async function start(
   let timer: NodeJS.Timeout | undefined;
   const status = () => ({
     generation,
+    startedAt,
     reviewedSource: options.reviewedSource,
     pid: process.pid,
     socket: join(options.directory, "participant.socket"),
@@ -142,31 +144,16 @@ export async function start(
         (engine) =>
           engine.route === binding.route && engine.engine === binding.engine,
       );
-      let importedGeneration: string | null = null;
-      try {
-        importedGeneration = string(
-          JSON.parse(
-            readFileSync(
-              join(
-                options.directory,
-                `credential-${digest([binding.resident, binding.engine])}.json`,
-              ),
-              "utf8",
-            ),
-          ).generation,
-        );
-      } catch {
-        /* No public import marker yet. */
-      }
       return {
         ...binding,
         ...active,
-        importedGeneration,
-        status:
-          !active ||
-          (importedGeneration && importedGeneration !== active.generation)
-            ? "pending-restart"
-            : active.status,
+        identity: store.route(binding.route),
+        // The daemon knows its admitted map and live verification, not changes
+        // in 1Password or in the broker's already-loaded cache.
+        credentialSource: "dls-static-secrets",
+        admitted: active?.admitted ?? false,
+        verifiedAt: active?.verifiedAt ?? null,
+        status: !active ? "not-admitted" : active.status,
       };
     }),
     recovery: recovery.coverage,
