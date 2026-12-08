@@ -195,7 +195,7 @@ export class Store {
     this.route(id);
     this.transaction(() => this.put("verified_routes", id, true));
   }
-  verifiedRoutes(resident: string): Route[] {
+  verifiedRoutes(resident?: string): Route[] {
     return this.routes(resident).filter((route) =>
       this.read<boolean>("verified_routes", route.id),
     );

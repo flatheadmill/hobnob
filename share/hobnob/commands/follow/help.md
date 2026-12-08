@@ -16,7 +16,9 @@ Without --thread, follow new human messages throughout the channel, including
 replies under previously unseen roots. With --thread, follow that thread only.
 The subscription is durable and scoped to the selected resident/engine's immutable
 route; it neither joins a channel nor grants visibility. Private channels must
-already be visible to that engine. Group conversations may also be followed.
+already be visible to that engine. Human messages in a multi-person DM already
+directly address each participating resident; no follow or mention is required.
+Unmentioned bot replies and edits remain quiet in multi-person DMs.
 
 Channel follows start at the first follow's local time. Repeating follow preserves
 that boundary; unfollow then follow starts a new boundary. Old roots do not become

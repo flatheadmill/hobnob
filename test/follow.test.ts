@@ -19,6 +19,7 @@ function register(
   engine = "first",
   team = "T1",
   app = "A1",
+  verified = true,
 ): Route {
   const route = store.register(
     {
@@ -38,7 +39,7 @@ function register(
       bot: `B${app}`,
     },
   );
-  store.verifyRoute(route.id);
+  if (verified) store.verifyRoute(route.id);
   return route;
 }
 function fixture(t: TestContext) {
@@ -98,6 +99,390 @@ function envelope(route: Route, event: Record<string, unknown>) {
   };
 }
 const ack = async () => {};
+const mpim = (route: Route, event: Record<string, unknown>) =>
+  envelope(route, { channel: "GMPIM", channel_type: "mpim", ...event });
+
+test("an MPIM directly addresses each participating resident without a mention or follow", async (t) => {
+  const { store, file } = fixture(t);
+  const routes = [
+    register(store),
+    register(store, "beta", "first", "T1", "A2"),
+  ];
+  const intake = new Intake(store, () => 200_000);
+  assert.equal(store.follows().length, 0);
+  const ids: string[] = [];
+  for (const route of routes) {
+    const message = mpim(route, { ts: "100.001" });
+    const item = await intake.receive(route, message, async () => {
+      const reader = new Store(file);
+      try {
+        assert.equal(reader.items(route.resident)[0]?.kind, "dm");
+        assert.equal(
+          reader.facts().filter((f) => f.kind === "accepted").length,
+          ids.length * 4 + 1,
+        );
+      } finally {
+        reader.close();
+      }
+    });
+    assert.equal(item?.kind, "dm");
+    ids.push(item!.id);
+    assert.equal(item!.source!.author, "UHUMAN");
+    assert.equal(
+      item!.source!.channelVisibility,
+      "unknown",
+      "an MPIM is not a private channel",
+    );
+    assert.equal(item!.source!.provenance, "live");
+    assert.equal((await intake.receive(route, message, ack))?.id, item!.id);
+    const reply = await intake.receive(
+      route,
+      mpim(route, {
+        ts: "100.002",
+        thread_ts: "50.001",
+        subtype: "thread_broadcast",
+      }),
+      ack,
+    );
+    assert.equal(
+      reply?.kind,
+      "dm",
+      "replies under an unfollowed root are also direct",
+    );
+    const fileOnly = await intake.receive(
+      route,
+      mpim(route, {
+        ts: "100.003",
+        subtype: "file_share",
+        text: "",
+        files: [{ id: "F1", name: "a.png" }],
+      }),
+      ack,
+    );
+    assert.equal(fileOnly?.kind, "dm");
+    assert.equal(fileOnly!.source!.files[0]?.id, "F1");
+    const edit = await intake.receive(
+      route,
+      mpim(route, {
+        subtype: "message_changed",
+        message: {
+          ts: "100.001",
+          user: "UHUMAN",
+          text: "edited",
+          edited: { ts: "100.004" },
+        },
+      }),
+      ack,
+    );
+    assert.equal(edit?.kind, "dm", "edits retain the outer MPIM channel type");
+    assert.equal(edit!.source!.channelVisibility, "unknown");
+    assert.notEqual(edit!.revision, item!.revision);
+  }
+  assert.notEqual(
+    ids[0],
+    ids[1],
+    "the two residents own separate attention items",
+  );
+  const delivered = new Map<string, string>();
+  await new Delivery(store, async (address, _sender, document) => {
+    delivered.set(address, document);
+    return { state: "delivered" };
+  }).tick(200_000);
+  assert.deepEqual([...delivered.keys()].sort(), ["alpha", "beta"]);
+  for (const doc of delivered.values()) {
+    assert.ok(doc.includes("Channel: GMPIM"));
+    assert.ok(doc.includes("Kind: dm"));
+    assert.ok(doc.includes("Channel visibility: unknown"));
+    assert.ok(
+      doc.includes("--- Slack message (quoted) ---\n> ordinary human message"),
+    );
+  }
+  assert.equal(store.facts().filter((f) => f.kind === "accepted").length, 8);
+});
+
+test("MPIM attention preserves installation, own-message, bot-budget, attending-route and hold gates", async (t) => {
+  const { store } = fixture(t);
+  const route = register(store),
+    other = register(store, "alpha", "second", "T2", "A2"),
+    peer = register(store, "beta", "first", "T1", "A3");
+  const intake = new Intake(store, () => 200_000);
+  let acked = false;
+  await assert.rejects(
+    intake.receive(
+      route,
+      { ...mpim(route, { ts: "100.001" }), api_app_id: other.app },
+      async () => {
+        acked = true;
+      },
+    ),
+    /installation_mismatch/,
+  );
+  assert.equal(acked, false);
+  for (const fields of [
+    { user: route.botUser },
+    { app_id: other.app },
+    { bot_id: other.bot },
+    { bot_profile: { id: other.bot, app_id: other.app } },
+  ]) {
+    assert.equal(
+      await intake.receive(
+        route,
+        mpim(route, { ts: "100.001", ...fields }),
+        ack,
+      ),
+      null,
+    );
+  }
+  const automated = [
+    { bot_id: "BOTHER" },
+    { app_id: "AOTHER" },
+    { bot_profile: { id: "BOTHER" } },
+    { subtype: "bot_message" },
+    { user: "USLACKBOT" },
+    { user: "" },
+    { user: peer.botUser },
+    {
+      user: peer.botUser,
+      subtype: "file_share",
+      files: [{ id: "FPEER", name: "peer.png" }],
+    },
+  ];
+  for (const [index, fields] of automated.entries()) {
+    const channel = `GBOTS${index}`;
+    assert.equal(
+      await intake.receive(
+        route,
+        mpim(route, { channel, ts: "99.001", ...fields }),
+        ack,
+      ),
+      null,
+    );
+    for (let i = 0; i < 4; i++) {
+      const item = await intake.receive(
+        route,
+        mpim(route, {
+          channel,
+          ts: `100.00${i}`,
+          text: `<@${route.botUser}> explicit address`,
+          ...fields,
+        }),
+        ack,
+      );
+      assert.equal(
+        !!item,
+        i < 3,
+        "directly addressed automated traffic retains its three/hour budget",
+      );
+      if (item) assert.equal(item.kind, "mention");
+    }
+    assert.equal(
+      (
+        await intake.receive(
+          route,
+          mpim(route, { channel, ts: "100.010", subtype: "me_message" }),
+          ack,
+        )
+      )?.kind,
+      "dm",
+      "human messages do not spend the automated budget",
+    );
+  }
+  assert.equal(
+    (
+      await intake.receive(
+        route,
+        mpim(route, {
+          channel: "GOTHERWORKSPACE",
+          ts: "99.001",
+          user: other.botUser,
+        }),
+        ack,
+      )
+    )?.kind,
+    "dm",
+    "a verified bot user from another workspace is not proof about this author",
+  );
+  const pending = register(store, "pending", "first", "T1", "APENDING", false);
+  assert.equal(
+    (
+      await intake.receive(
+        route,
+        mpim(route, {
+          channel: "GUNVERIFIED",
+          ts: "99.001",
+          user: pending.botUser,
+        }),
+        ack,
+      )
+    )?.kind,
+    "dm",
+    "an unverified registration must not classify someone as a bot",
+  );
+  store.follow(route.id, "CFOLLOW", "", true, 100_000);
+  for (const subtype of [undefined, "file_share"]) {
+    assert.equal(
+      await intake.receive(
+        route,
+        envelope(route, {
+          channel: "CFOLLOW",
+          channel_type: "channel",
+          ts: "200.001",
+          user: peer.botUser,
+          subtype,
+        }),
+        ack,
+      ),
+      null,
+      "known peer bot authors stay quiet in channel follows too",
+    );
+  }
+  assert.equal(
+    (await intake.receive(route, mpim(route, { ts: "99.001" }), ack))?.kind,
+    "dm",
+  );
+  const peerReply = {
+    ts: "99.002",
+    thread_ts: "99.001",
+    user: peer.botUser,
+    bot_id: peer.bot,
+    app_id: peer.app,
+    text: "ordinary bot reply",
+  };
+  assert.equal(
+    await intake.receive(route, mpim(route, peerReply), ack),
+    null,
+    "another resident's unmentioned reply stays quiet even in a followed thread",
+  );
+  assert.equal(
+    await intake.receive(
+      route,
+      mpim(route, {
+        subtype: "message_changed",
+        message: {
+          ...peerReply,
+          text: "edited bot reply",
+          edited: { ts: "99.003" },
+        },
+      }),
+      ack,
+    ),
+    null,
+  );
+  assert.equal(
+    (
+      await intake.receive(
+        route,
+        mpim(route, {
+          ...peerReply,
+          text: `<@${route.botUser}> explicit peer address`,
+        }),
+        ack,
+      )
+    )?.kind,
+    "mention",
+  );
+  for (const subtype of [
+    "group_join",
+    "channel_join",
+    "channel_purpose",
+    "message_replied",
+  ]) {
+    assert.equal(
+      await intake.receive(route, mpim(route, { ts: "99.004", subtype }), ack),
+      null,
+      "MPIM lifecycle notices stay quiet",
+    );
+  }
+  for (const channel_type of ["group", "channel", "", undefined]) {
+    assert.equal(
+      await intake.receive(
+        route,
+        envelope(route, { channel: "GQUIET", channel_type, ts: "200.001" }),
+        ack,
+      ),
+      null,
+      "a G prefix alone must not imply MPIM",
+    );
+  }
+  store.nominateRoom(
+    [
+      { route: route.id, channel: "GSHARED" },
+      { route: other.id, channel: "GSHARED" },
+    ],
+    other.id,
+    "explicit shared-room configuration",
+  );
+  assert.equal(
+    await intake.receive(
+      route,
+      mpim(route, { channel: "GSHARED", ts: "200.001" }),
+      ack,
+    ),
+    null,
+  );
+  assert.equal(
+    (
+      await intake.receive(
+        other,
+        mpim(other, { channel: "GSHARED", ts: "200.001" }),
+        ack,
+      )
+    )?.kind,
+    "dm",
+  );
+  store.hold("alpha", "loop brake", 200_000);
+  const held = await intake.receive(route, mpim(route, { ts: "200.002" }), ack);
+  assert.equal(
+    held?.kind,
+    "dm",
+    "holds retain intake evidence but prevent dispatch",
+  );
+  let sent = 0;
+  await new Delivery(store, async () => {
+    sent++;
+    return { state: "delivered" };
+  }).tick(200_000);
+  assert.equal(sent, 0);
+  assert.equal(store.item(held!.id).delivery, "pending");
+});
+
+test("MPIM recovery classifies direct attention and converges with live events without a follow", async (t) => {
+  const { store } = fixture(t),
+    route = register(store);
+  const intake = new Intake(store, () => 200_000),
+    slack = new Slack();
+  assert.equal(store.follows().length, 0);
+  slack.add(route, {
+    async apiCall(method) {
+      if (method === "conversations.list")
+        return {
+          ok: true,
+          channels: [
+            { id: "GMPIM", is_mpim: true, is_private: true },
+            { id: "GPRIVATE", is_member: true, is_private: true },
+          ],
+        };
+      assert.equal(method, "conversations.history");
+      return {
+        ok: true,
+        messages: [
+          { ts: "100.001", user: "UHUMAN", text: "ordinary human message" },
+        ],
+      };
+    },
+  });
+  await new Recovery(store, intake, slack).sweep(route, 200_000);
+  const items = store.items();
+  assert.equal(items.length, 1);
+  const recovered = items[0]!;
+  assert.equal(recovered.channel, "GMPIM");
+  assert.equal(recovered.kind, "dm");
+  assert.equal(recovered.source!.provenance, "recovered-current");
+  assert.equal(recovered.source!.channelVisibility, "unknown");
+  const live = await intake.receive(route, mpim(route, { ts: "100.001" }), ack);
+  assert.equal(live?.id, recovered.id);
+  assert.equal(store.facts().filter((f) => f.kind === "accepted").length, 1);
+});
 
 for (const channelType of ["channel", "group"]) {
   test(`${channelType} follow opts into new roots and replies, then delivers a source document`, async (t) => {

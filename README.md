@@ -81,8 +81,19 @@ roots and replies (including replies under roots never accepted by Hobnob).
 `--thread 123.456` instead selects only that thread. Omission alone selects channel
 scope: an empty or malformed thread is refused, not widened. Command results name
 the scope. Following is a local subscription, not a Slack join or a visibility
-grant; the engine must already have access. Group conversations can also be followed.
+grant; the engine must already have access.
 It does not override shared-room attending-route selection or a delivery hold.
+
+Human messages in a multi-person direct message (MPIM) address each participating
+resident without a mention or follow, like a one-person DM. This includes file
+shares and replies under unfollowed roots. Slack identifies these with
+[`channel_type: mpim`](https://docs.slack.dev/reference/events/message.mpim/), not
+the conversation ID prefix; private channels still require mention/follow policy.
+Other residents' unmentioned bot replies and edits, Slackbot, authorless messages
+and system notices remain quiet in MPIMs. Explicitly mentioned automated traffic
+retains its existing budget; interactions retain their actor-based rules. Own-app
+suppression, shared-room attending-route selection and delivery holds still apply. This does
+not change one-person DM handling or the outbound `dm` command.
 
 Channel subscriptions persist across restarts and begin at the local wall-clock
 time of the first follow. Repeating follow is idempotent; unfollow/refollow starts
@@ -105,6 +116,9 @@ DMs or interactions.
 
 Ambient human eligibility requires an author and an ordinary message, file share,
 thread broadcast or `/me` subtype, without bot/app identity or a bot profile.
+An author matching a registered bot user verified in the same workspace is also
+automated, even without bot metadata; another workspace or an unverified
+registration is not sufficient evidence.
 Slackbot, `bot_message`, unknown authors and system notices stay quiet. Directly
 addressed automated traffic keeps the existing budget; the resident's own apps
 remain suppressed. Slack documents the distinction between legacy bot subtypes and

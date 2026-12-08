@@ -146,26 +146,31 @@ export class Intake {
               value: boundedText(string(action.value), 2048).text,
             };
           });
-      const own = this.store
-        .verifiedRoutes(route.resident)
-        .some(
-          (other) =>
-            source.app === other.app ||
+      const verified = this.store.verifiedRoutes();
+      const own = verified.some(
+        (other) =>
+          other.resident === route.resident &&
+          (source.app === other.app ||
             source.bot === other.bot ||
-            (other.team === route.team && source.author === other.botUser),
-        );
+            (other.team === route.team && source.author === other.botUser)),
+      );
       if (own) this.observeOwn?.(route, message);
       const mention =
         string(message.text).includes(`<@${route.botUser}>`) ||
         event.type === "app_mention";
-      const dm = message.channel_type === "im" || channel.startsWith("D");
       automated =
         !!source.bot ||
         !!source.app ||
         !!message.bot_profile ||
         message.subtype === "bot_message" ||
         source.author === "USLACKBOT" ||
-        !source.author;
+        !source.author ||
+        // Slack may omit bot metadata. A bot user we have verified in this
+        // workspace is still automation; unverified declarations are not proof.
+        verified.some(
+          (other) =>
+            other.team === route.team && source.author === other.botUser,
+        );
       // Ambient subscriptions admit ordinary authored messages, not channel
       // lifecycle notices. Unknown authors/subtypes fail quiet. Explicit address
       // paths keep their existing behavior (and automated traffic budget).
@@ -176,6 +181,13 @@ export class Intake {
             ["", "thread_broadcast", "file_share", "me_message"].includes(
               message.subtype,
             )));
+      // A human addresses every participating resident in an MPIM. Other bots'
+      // replies/edits still need explicit address; treating them as DMs would
+      // turn an ordinary group conversation into a resident-to-resident loop.
+      const dm =
+        message.channel_type === "im" ||
+        channel.startsWith("D") ||
+        (message.channel_type === "mpim" && human);
       // Hash the complete source before bounding the stored snapshot. Two edits
       // differing only in omitted bytes must not become indistinguishable. File
       // thumbnails, URLs and share annotations can change without a source edit;
