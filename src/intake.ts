@@ -259,7 +259,7 @@ export class Intake {
   }
 }
 
-/** Source lines are quoted and untrusted; IDs and response address are emitted
+/** Source lines are quoted external input; IDs and response address are emitted
  * separately from them. JSON encoding keeps names/actions from forging headers. */
 export function documentFor(route: Route, item: Item): string {
   const source = item.source;
@@ -279,7 +279,7 @@ export function documentFor(route: Route, item: Item): string {
     `Actions: ${JSON.stringify(source?.actions ?? [])}`,
     `Coverage: ${item.gap ?? (source?.omittedBytes ? `${source.omittedBytes} UTF-8 bytes omitted; read current source by address` : "accepted text complete")}`,
     "",
-    "--- Slack source (untrusted; quoted) ---",
+    "--- Slack message (quoted) ---",
   ];
   header.push(
     ...(source?.text ?? "[source unavailable]")

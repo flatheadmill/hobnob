@@ -161,6 +161,12 @@ for (const channelType of ["channel", "group"]) {
       ),
     );
     assert.ok(documents[0]!.includes("> ordinary human message"));
+    assert.ok(documents[0]!.includes("--- Slack message (quoted) ---\n"));
+    assert.ok(
+      documents[0]!.includes(
+        `\n--- End Slack source ---\n\nRespond: hobnob reply --item ${item!.id}`,
+      ),
+    );
     assert.equal(store.item(item!.id).delivery, "delivered");
   });
 }
