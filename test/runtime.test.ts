@@ -406,6 +406,7 @@ test("one daemon routes three apps, publishes prepared IDs first and keeps opera
   assert.equal(states.find((e) => e.engine === "A1")?.admitted, true);
   assert.ok(Number(states.find((e) => e.engine === "A1")?.verifiedAt) > 0);
   assert.ok(Number(status.startedAt) > 0);
+  assert.equal(status.stateDirectory, directory);
   assert.deepEqual(status.launch, { attention: "fixture", ledger: null });
   assert.equal(object(status.ledger).configured, false);
   assert.equal(

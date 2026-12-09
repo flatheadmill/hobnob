@@ -1,7 +1,7 @@
 /** The zshctl commands own public argument grammar. This credentialless bridge
  * preserves stdin bytes and exact JSON records across the private socket. */
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, isAbsolute } from "node:path";
 import {
   readFileSync,
   writeFileSync,
@@ -94,8 +94,15 @@ async function body(): Promise<string> {
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const command = argv.shift()!;
   const args = argumentsOf(argv);
+  const stateHome = process.env.XDG_STATE_HOME;
   const directory = String(
-    args.state ?? join(homedir(), ".local/state/hobnob"),
+    args.state ??
+      join(
+        stateHome && isAbsolute(stateHome)
+          ? stateHome
+          : join(homedir(), ".local/state"),
+        "hobnob",
+      ),
   );
   delete args.state;
   const environmentResident = process.env.MUSTER_WINDOW_SLUG;
@@ -152,6 +159,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
             route,
             engine: args.engine,
             status: "unverified",
+            stateDirectory: directory,
             instructions: file,
             adoption:
               "existing Muster main-seat developer-instruction path; effective on its next settings/resume, no session fork requested",

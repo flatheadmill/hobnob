@@ -8,6 +8,9 @@ function :dls:hobnob:serve {
     [[ $HOME = /* && -n ${hobnob[attention]:-} ]] || return 78
     typeset root=${functions_source[:dls:hobnob:serve]:A:h:h:h:h:h}
     [[ $root = /* ]] || return 70
+    # XDG bases must be absolute; empty/unset/relative values use the default.
+    typeset state=${${XDG_STATE_HOME:#[^/]*}:-$HOME/.local/state}/hobnob
+    state=${state:a}
     typeset key
     typeset -a environment=()
     for key in HOME PATH TMPDIR XDG_CONFIG_HOME XDG_STATE_HOME; do
@@ -26,6 +29,6 @@ function :dls:hobnob:serve {
         # /dev/null under Zsh's multio setup instead of the admission pipe.
         exec 3<&0 < /dev/null
         exec /usr/bin/env -i "${environment[@]}" /bin/zsh -f "$root/libexec/serve" \
-            "$HOME/.local/state/hobnob" "$hobnob[attention]" "${hobnob[ledger]-ws://127.0.0.1:6502}"
+            "$state" "$hobnob[attention]" "${hobnob[ledger]-ws://127.0.0.1:6502}"
     )
 }

@@ -13,8 +13,9 @@ stable secret-flow extension and verifying live Slack behavior are separate step
 
 This is public reference and training source for a small cohort and deliberate
 forks, not a general-user configuration or community-governance exercise. It uses
-`~/.hobnob/config.zsh` and DLS concretely. Someone who wants a different boundary
-should give Codex this source and make that fork, rather than add a provider layer.
+`${XDG_CONFIG_HOME:-$HOME/.config}/hobnob/config.zsh` and DLS concretely.
+Someone who wants a different boundary should give Codex this source and make
+that fork, rather than add a provider layer.
 
 ## Commands
 
@@ -224,17 +225,23 @@ and [bookmarks](https://docs.slack.dev/reference/scopes/bookmarks.write/).
 
 DLS is a collaboration speed bump and the exact secret inventory, not a Hobnob
 release-auditing system or a hardened vault. Review the small checked-in `dls/`
-extension together with `~/.hobnob/config.zsh`. The inventory tells the cohort
-which grants to revoke/rotate after compromise. DLS intentionally trusts the
+extension together with `${XDG_CONFIG_HOME:-$HOME/.config}/hobnob/config.zsh`.
+The inventory tells the cohort which grants to revoke/rotate after compromise.
+DLS intentionally trusts the
 Hobnob implementation launched at the checkout's stable path; it does not attest
 compiled bytes or dependencies.
 
-Create `~/.hobnob/` with mode 0700 and its `config.zsh` with mode 0600, using
+Create `${XDG_CONFIG_HOME:-$HOME/.config}/hobnob/` with mode 0700 and its
+`config.zsh` with mode 0600, using
 `config/config.example.zsh` as the starting point. Preserve an existing file and
 other DLS declarations. This is cohort-owned, sourced Zsh, not a parsed data format.
 It contains the attention destination, observational ledger endpoint and exact
 1Password references; never token values. The public daemon and participant
-commands use `$HOME/.local/state/hobnob`. The internal Node client retains its
+commands use `${XDG_STATE_HOME:-$HOME/.local/state}/hobnob` for SQLite, owner state
+and both sockets. Empty/unset XDG bases use the defaults; relative values are
+invalid and ignored, also falling back to HOME rather than the working directory,
+as specified by the [XDG rules](https://specifications.freedesktop.org/basedir/latest/).
+The internal Node client retains its
 explicit `--state` override; the public command grammar does not offer it.
 
 ```zsh
@@ -258,8 +265,13 @@ Add this reviewed line to the existing
 `~/.config/dls/config.zsh` without replacing its other contents:
 
 ```zsh
-source "$HOME/.hobnob/config.zsh" || exit 78
+source "${${XDG_CONFIG_HOME:#[^/]*}:-$HOME/.config}/hobnob/config.zsh" || exit 78
 ```
+
+This Zsh expression ignores a relative XDG_CONFIG_HOME. It does not search the
+old `~/.hobnob/config.zsh` or any second inventory. DLS still locates its own
+configuration at the literal `~/.config/dls/config.zsh`; that dependency's path
+is not relocated by this Hobnob change.
 
 DLS sources the file in **every new DLS process**, including help, status, stop
 and unrelated operations. With this fail-closed bridge, a missing or broken cohort
@@ -274,6 +286,27 @@ Hobnob. DLS's current status checks command-source drift, not sourced configurat
 drift. `hobnob status` reports the running generation's admitted attention and
 ledger settings, not whatever is now on disk. The participant CLI does not source
 this file and never receives the secret inventory.
+
+Do not set XDG bases in the cohort configuration. Set them, if at all, only in
+the environment that starts DLS and in resident shells. The client never sources
+that file, and XDG_CONFIG_HOME already selected it before sourcing begins.
+DLS requests do not transfer
+the caller's environment: a running DLS server keeps its startup state base.
+Different HOME/XDG_STATE_HOME settings can select different stores; in particular,
+`register` can create a fresh store before any daemon runs. Registration output
+and runtime status include `stateDirectory`; compare it with the intended store
+before proceeding. Status reaches only the socket selected by the client's own
+environment: a mismatch can appear as no daemon, not a different stateDirectory.
+A base change never automatically migrates or merges state.
+Keep socket paths short enough for the host's Unix socket limit (on macOS, under
+104 UTF-8 bytes including `participant.socket`). Overlong paths fail; there is no
+automatic alternate socket directory.
+
+Hobnob has no separate XDG data/cache directory. Its `.hobnob-*.tmp` files stage
+artifact publication beside a destination and are unrelated to configuration.
+The current DLS/zshctl extension installer and discovery still use the literal
+`~/.local/share/dls/extensions`, not XDG_DATA_HOME. Leave that link in place; this
+change does not migrate dependency-owned directories or Athenaeum documents.
 
 The first local setup assumes DLS already uses its ordinary encrypted snapshot
 source. Source mode, recipient and synchronization remain DLS's own reviewed setup;
@@ -371,6 +404,42 @@ code version. Blank foreground liveness writes let a departed DLS reader trigger
 a safe drain and unexpected-exit attention. A deliberate stop does not restart
 residents.
 
+### Migrating the former configuration path
+
+1. Confirm the HOME and chosen XDG bases in the DLS-start shell and resident
+   shells. With XDG_STATE_HOME empty/unset, state remains in
+   `~/.local/state/hobnob`; only configuration moves. Record the old daemon's PID,
+   socket and admitted settings before changing anything.
+2. Stop Hobnob using the old environment/path and wait for its actual process to
+   exit. Quiesce registration and other state writers before any move. Stop DLS
+   using its existing socket environment and wait for that process too; stopping
+   DLS alone does not stop already-admitted Hobnob. Do not start a second daemon
+   against an empty new store while the old one remains alive.
+3. Create the chosen `hobnob` configuration directory with mode 0700. Copy
+   `~/.hobnob/config.zsh` to its new `config.zsh` with mode 0600, refusing an
+   existing destination rather than overwriting it. Verify byte identity with
+   `cmp` before replacing only the Hobnob bridge in `~/.config/dls/config.zsh`
+   with the reviewed line above. Preserve unrelated declarations and file mode.
+   Keep the old configuration for rollback until validation succeeds.
+4. Only if the state base changes, move the **whole stopped state directory** to
+   the absent destination, preferably by same-filesystem rename. Preserve owner
+   state, receipts, modes and any SQLite WAL/SHM companions; never merge stores,
+   copy only state.sqlite or delete journal files to make the move work. No move
+   is required when the resolved old and new directories agree.
+5. Build the reviewed code while Hobnob is stopped. Review the changed extension,
+   new configuration and bridge. Start DLS under the chosen environment, then
+   `hobnob serve`. Unchanged secret references need no new sync merely because a
+   file moved. DLS's own socket selection remains DLS's existing configuration,
+   DLS_SOCKET/XDG_RUNTIME_DIR or HOME fallback, not XDG_STATE_HOME.
+6. From a resident shell with the same state base, check `hobnob status` for the
+   intended `stateDirectory`, socket, existing routes, admitted settings and ready
+   engines. Check an existing operation with `hobnob receipt --operation KEY`.
+   If status cannot connect, check the environment/path before assuming the daemon
+   is absent. Verify live receipt/delivery before retiring only the old
+   `~/.hobnob/config.zsh` and its directory if empty. Do not remove unrelated files
+   or `.hobnob-*.tmp` artifact stages. If validation fails, stop the new processes
+   before restoring the old bridge/environment and whole state location.
+
 Socket retries remain separate from social-submission retries. Temporary
 verification failures retry locally; matching envelopes remain unacknowledged
 until the installation is ready. Reconnect status is visible and another bounded
@@ -388,7 +457,7 @@ Start with one resident, one internal Slack application and one workspace.
    [Socket Mode setup](https://docs.slack.dev/tools/python-slack-sdk/socket-mode/index.html).
 2. Save both tokens in the intended 1Password item. Put only its references and
    resident/engine keys in both the serve and identity declarations above.
-3. Build Hobnob, review `dls/` and `~/.hobnob/config.zsh`, link the stable extension,
+3. Build Hobnob, review `dls/` and the XDG Hobnob `config.zsh`, link the stable extension,
    then synchronize and restart DLS in the trusted terminal. No ad hoc token read
    or secret-bearing shell command is needed for registration.
 4. Run `dls hobnob identity resident workspace`. Check the returned team and app

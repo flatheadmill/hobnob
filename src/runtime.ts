@@ -138,6 +138,7 @@ export async function start(
       ledger: options.ledgerUrl || null,
     },
     pid: process.pid,
+    stateDirectory: options.directory,
     socket: join(options.directory, "participant.socket"),
     failed,
     ledger: ledger?.status ?? { configured: false },

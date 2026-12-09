@@ -8,6 +8,8 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
+  existsSync,
+  statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +17,8 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import type { Writable } from "node:stream";
 import { listen, call } from "../src/ipc.js";
+import { start } from "../src/runtime.js";
+import { xdgCases } from "./xdg.js";
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 function run(
   command: string,
@@ -49,6 +53,8 @@ test("zshctl help, resident binding, stdin bytes and generated operation records
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: temporary,
+    XDG_CONFIG_HOME: undefined,
+    XDG_STATE_HOME: undefined,
     MUSTER_WINDOW_SLUG: "alpha",
     ZSHCTL_HELP_TEXT: "1",
     COLUMNS: "100",
@@ -143,6 +149,8 @@ test("registration preserves existing main-seat instructions without adopting or
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: temporary,
+    XDG_CONFIG_HOME: undefined,
+    XDG_STATE_HOME: undefined,
     MUSTER_WINDOW_SLUG: "alpha",
   };
   const args = [
@@ -162,6 +170,10 @@ test("registration preserves existing main-seat instructions without adopting or
   ];
   const first = await run(join(repo, "bin/hobnob"), args, env);
   assert.equal(first.code, 0, first.err);
+  assert.equal(
+    JSON.parse(first.out).stateDirectory,
+    join(temporary, ".local/state/hobnob"),
+  );
   assert.ok(
     readFileSync(file, "utf8").startsWith("Existing independent instructions."),
   );
@@ -174,6 +186,104 @@ test("registration preserves existing main-seat instructions without adopting or
       .length,
     2,
   );
+  const custom = join(temporary, "state space"),
+    directory = join(custom, "hobnob");
+  const result = await run(join(repo, "bin/hobnob"), args, {
+    ...env,
+    XDG_STATE_HOME: custom,
+  });
+  assert.equal(result.code, 0, result.err);
+  assert.equal(JSON.parse(result.out).stateDirectory, directory);
+  assert.equal(statSync(directory).mode & 0o777, 0o700);
+  assert.equal(statSync(join(directory, "state.sqlite")).mode & 0o777, 0o600);
+  assert.ok(
+    existsSync(join(temporary, ".local/state/hobnob/state.sqlite")),
+    "choosing a new base never silently moves or merges the old store",
+  );
+});
+
+test("participant and operator clients use XDG state without sourcing configuration", async (t) => {
+  const home = mkdtempSync(join(realpathSync("/tmp"), "hobnob-xdg-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const configHome = join(home, "config space");
+  mkdirSync(join(configHome, "hobnob"), { recursive: true });
+  writeFileSync(
+    join(configHome, "hobnob/config.zsh"),
+    "this is deliberately invalid Zsh (((\n",
+  );
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    MUSTER_WINDOW_SLUG: "alpha",
+  };
+  for (const entry of xdgCases(home, "state")) {
+    mkdirSync(entry.directory, { recursive: true, mode: 0o700 });
+    const participant = await listen(
+      join(entry.directory, "participant.socket"),
+      async (_request, emit) => {
+        await emit({ directory: entry.directory });
+      },
+      () => {},
+    );
+    const operator = await listen(
+      join(entry.directory, "operator.socket"),
+      async (_request, emit) => {
+        await emit({ directory: entry.directory });
+      },
+      () => {},
+    );
+    try {
+      for (const command of ["status", "stop"]) {
+        const result = await run(join(repo, "bin/hobnob"), [command], {
+          ...env,
+          XDG_STATE_HOME: entry.value,
+        });
+        assert.equal(result.code, 0, `${entry.value}: ${result.err}`);
+        assert.deepEqual(JSON.parse(result.out), {
+          directory: entry.directory,
+        });
+      }
+    } finally {
+      await Promise.all([participant.close(), operator.close()]);
+    }
+  }
+  const override = join(home, "override");
+  mkdirSync(override);
+  const server = await listen(
+    join(override, "participant.socket"),
+    async (_request, emit) => {
+      await emit({ directory: override });
+    },
+    () => {},
+  );
+  try {
+    const explicit = await run(
+      process.execPath,
+      [join(repo, "dist/src/client.js"), "status", "--state", override],
+      { ...env, XDG_STATE_HOME: join(home, "elsewhere") },
+    );
+    assert.equal(explicit.code, 0, explicit.err);
+    assert.deepEqual(JSON.parse(explicit.out), { directory: override });
+  } finally {
+    await server.close();
+  }
+});
+
+test("an overlong custom state socket path fails in the runtime and client", async (t) => {
+  const home = mkdtempSync(join(realpathSync("/tmp"), "hobnob-long-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const stateHome = join(home, "long".repeat(40)),
+    directory = join(stateHome, "hobnob");
+  await assert.rejects(start({ directory }, []));
+  const result = await run(join(repo, "bin/hobnob"), ["status"], {
+    ...process.env,
+    HOME: home,
+    XDG_STATE_HOME: stateHome,
+    MUSTER_WINDOW_SLUG: "alpha",
+  });
+  assert.notEqual(result.code, 0);
+  assert.equal(result.out, "");
 });
 
 test("a prepared record without a terminal result remains unknown on local EOF", async (t) => {

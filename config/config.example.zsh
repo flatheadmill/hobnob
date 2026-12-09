@@ -1,5 +1,10 @@
-# Install as ~/.hobnob/config.zsh (directory 0700, file 0600), then source it
-# from ~/.config/dls/config.zsh. This is cohort-owned Zsh, not a data format.
+# Install as ${XDG_CONFIG_HOME:-$HOME/.config}/hobnob/config.zsh
+# (directory 0700, file 0600). Empty/unset/relative XDG bases use the default.
+# Add this bridge to the existing ~/.config/dls/config.zsh:
+# source "${${XDG_CONFIG_HOME:#[^/]*}:-$HOME/.config}/hobnob/config.zsh" || exit 78
+# This is cohort-owned Zsh, not a data format. DLS alone sources it.
+# Do not set XDG bases in this file. Set them, if at all, only in the environment
+# that starts DLS and in resident shells; the participant client does not source it.
 # Review edits and restart DLS; the running generation never re-sources it.
 typeset -gA hobnob=(
     attention easement

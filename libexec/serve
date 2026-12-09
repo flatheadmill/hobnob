@@ -2,6 +2,7 @@
 # Hobnob owns this process lifecycle. DLS owns only the stable fd-3 handoff.
 # Non-secret settings are the DLS generation's already-sourced configuration;
 # this launcher deliberately does not re-read it.
+# The state argument is resolved from the DLS server's admitted XDG environment.
 emulate -L zsh -o no_bgnice
 (( $# == 3 )) || exit 64
 typeset state=$1 attention=$2 ledger=$3

@@ -9,7 +9,9 @@ Use `dls hobnob identity RESIDENT ENGINE` with both non-secret selectors.
 
 Read one explicitly declared complete app/bot pair through the private inherited
 pipe. The operation has its own `hobnob:identity:resident/engine/app` and `/bot`
-declarations in `~/.hobnob/config.zsh`, using the same references as `hobnob:serve`.
+declarations in `${XDG_CONFIG_HOME:-$HOME/.config}/hobnob/config.zsh`, using the
+same references as `hobnob:serve`. Empty, unset or relative XDG bases use the
+HOME-based default.
 It never reads another operation's inventory or accesses 1Password itself.
 
 Only the selected bot token is sent to Slack, for `auth.test` then `bots.info`

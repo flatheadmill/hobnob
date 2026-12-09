@@ -300,6 +300,9 @@ dls_secrets[hobnob:identity:beta/second/bot]='Fake/Vault/Other/bot'
     ...process.env,
     HOME: home,
     XDG_DATA_HOME: join(home, ".local/share"),
+    XDG_CONFIG_HOME: join(home, "identity config"),
+    XDG_STATE_HOME: join(home, "identity state"),
+    XDG_CACHE_HOME: undefined,
     NODE_OPTIONS: "",
     NODE_PATH: "/not-trusted",
     NODE_TLS_REJECT_UNAUTHORIZED: "0",
@@ -379,6 +382,7 @@ export function webClient(token) {
   assert.deepEqual(JSON.parse(good.stdout), expected);
   assert.equal(good.stderr, "");
   assert.equal(existsSync(join(home, ".local/state/hobnob")), false);
+  assert.equal(existsSync(join(env.XDG_STATE_HOME, "hobnob")), false);
   assert.equal(readFileSync(config, "utf8"), declarations);
   for (const args of [
     [],
@@ -455,4 +459,5 @@ export function webClient(token) {
   assert.equal(unbuilt.stdout, "");
   assert.match(unbuilt.stderr, /npm run build/);
   assert.equal(existsSync(join(home, ".local/state/hobnob")), false);
+  assert.equal(existsSync(join(env.XDG_STATE_HOME, "hobnob")), false);
 });

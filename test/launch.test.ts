@@ -11,11 +11,13 @@ import {
   realpathSync,
   unlinkSync,
   existsSync,
+  statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
+import { xdgCases } from "./xdg.js";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 function run(
@@ -52,13 +54,13 @@ test("stable nested DLS handoff retains its admitted config but launches current
     caller = join(temporary, "caller");
   for (const path of [
     "bin",
-    ".hobnob",
+    ".config/hobnob",
     ".config/dls",
     ".local/share/dls/extensions",
     "caller/libexec",
     "checkout/dist/src",
   ])
-    mkdirSync(join(temporary, path), { recursive: true });
+    mkdirSync(join(temporary, path), { recursive: true, mode: 0o700 });
   cpSync(join(repo, "dls"), join(checkout, "dls"), { recursive: true });
   cpSync(join(repo, "libexec"), join(checkout, "libexec"), { recursive: true });
   for (const file of ["model.js", "credentials.js"])
@@ -66,7 +68,7 @@ test("stable nested DLS handoff retains its admitted config but launches current
   writeFileSync(join(checkout, "package.json"), '{"type":"module"}');
   const link = join(temporary, ".local/share/dls/extensions/hobnob");
   symlinkSync(join(checkout, "dls"), link);
-  const config = join(temporary, ".hobnob/config.zsh");
+  const config = join(temporary, ".config/hobnob/config.zsh");
   const configuration = (
     attention: string,
   ) => `typeset -gA hobnob=( attention ${attention} ledger '' )
@@ -76,7 +78,7 @@ dls_secrets[hobnob:serve:alpha/first/bot]='Fake/Vault/Item/bot'
   writeFileSync(config, configuration("fixture"), { mode: 0o600 });
   writeFileSync(
     join(temporary, ".config/dls/config.zsh"),
-    'source "$HOME/.hobnob/config.zsh" || exit 78\n',
+    'source "${${XDG_CONFIG_HOME:#[^/]*}:-$HOME/.config}/hobnob/config.zsh" || exit 78\n',
   );
   writeFileSync(
     join(caller, "libexec/serve"),
@@ -96,6 +98,9 @@ print -r -- "$*" >> '${taps}'
     HOME: temporary,
     PATH: join(temporary, "bin") + ":" + process.env.PATH,
     XDG_DATA_HOME: join(temporary, ".local/share"),
+    XDG_CONFIG_HOME: undefined,
+    XDG_STATE_HOME: undefined,
+    XDG_CACHE_HOME: undefined,
     ZSHCTL_HELP_TEXT: "1",
     COLUMNS: "100",
     NODE_OPTIONS: "",
@@ -108,11 +113,13 @@ print -r -- "$*" >> '${taps}'
   // The fake daemon exercises the actual admission parser. No Slack or live DLS.
   const fakeServe = (
     version: number,
+    state = join(temporary, ".local/state/hobnob"),
+    attention = "fixture",
   ) => `import { readFileSync, fstatSync } from 'node:fs';
 import { readAdmission } from './credentials.js';
 const credentials = readAdmission(3);
 try { fstatSync(3); process.exit(91); } catch {}
-if (readFileSync(0).length || process.argv[2] !== '3' || process.argv[3] !== process.env.HOME+'/.local/state/hobnob' || process.argv[4] !== '' || process.argv[5] !== 'fixture') process.exit(92);
+if (readFileSync(0).length || process.argv[2] !== '3' || process.argv[3] !== ${JSON.stringify(state)} || process.argv[4] !== '' || process.argv[5] !== ${JSON.stringify(attention)}) process.exit(92);
 if (JSON.stringify(process.env).includes('synthetic-private') || JSON.stringify(process.argv).includes('synthetic-private') || process.env.NODE_TLS_REJECT_UNAUTHORIZED || process.env.NODE_PATH || process.env.NODE_USE_ENV_PROXY || process.env.HTTPS_PROXY || process.env.HOBNOB_STATE) process.exit(94);
 if (credentials[0].resident !== 'alpha' || credentials[0].appToken !== 'xapp-synthetic-private' || credentials[0].botToken !== 'xoxb-synthetic-private') process.exit(95);
 process.stdout.write('startup ${version} accepted '+credentials.length+'\\n');
@@ -130,7 +137,7 @@ process.stdout.write('startup ${version} accepted '+credentials.length+'\\n');
   assert.match(stable, /^\s+printf '%s\\t%s\\n' /m);
   assert.ok(
     !readFileSync(join(checkout, "libexec/serve"), "utf8").includes(
-      ".hobnob/config",
+      "config.zsh",
     ),
   );
   const zshctl = realpathSync(
@@ -219,6 +226,36 @@ fi
   const expanded = await run("zsh", [probe, "expand"], env, caller);
   assert.equal(expanded.code, 0, expanded.err);
   assert.equal(expanded.out, "startup 1 accepted 2\n");
+  for (const entry of xdgCases(temporary, "state")) {
+    writeFileSync(serve, fakeServe(1, entry.directory));
+    const launched = await run(
+      "zsh",
+      [probe],
+      { ...env, XDG_STATE_HOME: entry.value },
+      caller,
+    );
+    assert.equal(launched.code, 0, `${entry.value}: ${launched.err}`);
+    assert.equal(launched.out, "startup 1 accepted 1\n");
+  }
+  for (const [index, entry] of xdgCases(temporary, "config").entries()) {
+    mkdirSync(entry.directory, { recursive: true, mode: 0o700 });
+    const file = join(entry.directory, "config.zsh"),
+      attention = `config-${index}`;
+    writeFileSync(file, configuration(attention), { mode: 0o600 });
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(statSync(entry.directory).mode & 0o777, 0o700);
+    writeFileSync(serve, fakeServe(1, undefined, attention));
+    const launched = await run(
+      "zsh",
+      [probe],
+      { ...env, XDG_CONFIG_HOME: entry.value },
+      caller,
+    );
+    assert.equal(launched.code, 0, `${entry.value}: ${launched.err}`);
+    assert.equal(launched.out, "startup 1 accepted 1\n");
+  }
+  writeFileSync(config, configuration("fixture"));
+  writeFileSync(serve, fakeServe(1));
   const noSource = await run("zsh", [probe, "no-source"], env, caller);
   assert.equal(noSource.code, 70);
   assert.equal(noSource.out, "");
@@ -261,6 +298,13 @@ fi
   assert.equal((await run("zsh", [probe], env, caller)).code, 0);
   assert.equal(readFileSync(taps, "utf8"), "");
   unlinkSync(config);
+  // The old non-XDG path is not a fallback secret inventory.
+  mkdirSync(join(temporary, ".hobnob"), { mode: 0o700 });
+  writeFileSync(
+    join(temporary, ".hobnob/config.zsh"),
+    configuration("fixture"),
+    { mode: 0o600 },
+  );
   const noConfig = await run(
     join(dls, "bin/dls"),
     ["hobnob", "serve", "--help"],

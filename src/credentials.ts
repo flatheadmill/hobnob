@@ -4,7 +4,8 @@
  * inherit it. Ordinary sockets carry addresses and operation IDs, never tokens.
  * Keys are resident/engine/app and resident/engine/bot. All pairs are validated
  * before any client starts; truncation, duplicates and unrelated keys refuse
- * the whole frame. DLS sources ~/.hobnob/config.zsh as the secret inventory. */
+ * the whole frame. DLS sources the XDG Hobnob config.zsh as the secret inventory;
+ * neither this module nor the credentialless client loads configuration. */
 import { closeSync, readSync } from "node:fs";
 import { name, object, requireThat, string } from "./model.js";
 export interface Credential {
