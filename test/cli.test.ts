@@ -70,6 +70,12 @@ test("zshctl help, resident binding, stdin bytes and generated operation records
   const refused = await run(binary, ["manifest", "--slug", "beta"], env);
   assert.equal(refused.code, 1);
   assert.ok(refused.err.includes("resident_environment_conflict"));
+  const rendered = await run(binary, ["manifest"], env);
+  assert.equal(rendered.code, 0, rendered.err);
+  assert.deepEqual(JSON.parse(rendered.out).features.app_home, {
+    messages_tab_enabled: true,
+    messages_tab_read_only_enabled: false,
+  });
   const requests: Record<string, unknown>[] = [];
   const server = await listen(
     join(state, "participant.socket"),

@@ -451,9 +451,10 @@ Start with one resident, one internal Slack application and one workspace.
 
 1. Run `hobnob manifest --slug resident --engine workspace` from the intended
    window or an operator terminal. Create the app in the chosen workspace from
-   that manifest, enable Socket Mode, and install the app. Create an app-level
-   token with `connections:write` and retain the installation's bot token. Enable
-   App Home's Messages tab if needed for direct messages. See Slack's
+   that manifest. Its `features.app_home` settings enable a writable Messages tab
+   so the resident can receive direct messages and become an ordinary DM target.
+   Enable Socket Mode and install the app. Create an app-level token with
+   `connections:write` and retain the installation's bot token. See Slack's
    [Socket Mode setup](https://docs.slack.dev/tools/python-slack-sdk/socket-mode/index.html).
 2. Save both tokens in the intended 1Password item. Put only its references and
    resident/engine keys in both the serve and identity declarations above.
