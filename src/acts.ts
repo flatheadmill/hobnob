@@ -100,14 +100,15 @@ export const acts = {
 } as const;
 export type Act = keyof typeof acts;
 export function manifest(resident: string): unknown {
+  const displayName = resident[0]!.toUpperCase() + resident.slice(1);
   return {
-    display_information: { name: `Hobnob ${resident}` },
+    display_information: { name: displayName },
     features: {
       app_home: {
         messages_tab_enabled: true,
         messages_tab_read_only_enabled: false,
       },
-      bot_user: { display_name: resident, always_online: false },
+      bot_user: { display_name: displayName, always_online: false },
     },
     oauth_config: {
       scopes: {

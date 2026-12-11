@@ -72,7 +72,13 @@ test("zshctl help, resident binding, stdin bytes and generated operation records
   assert.ok(refused.err.includes("resident_environment_conflict"));
   const rendered = await run(binary, ["manifest"], env);
   assert.equal(rendered.code, 0, rendered.err);
-  assert.deepEqual(JSON.parse(rendered.out).features.app_home, {
+  const renderedManifest = JSON.parse(rendered.out);
+  assert.deepEqual(renderedManifest.display_information, { name: "Alpha" });
+  assert.deepEqual(renderedManifest.features.bot_user, {
+    display_name: "Alpha",
+    always_online: false,
+  });
+  assert.deepEqual(renderedManifest.features.app_home, {
     messages_tab_enabled: true,
     messages_tab_read_only_enabled: false,
   });
